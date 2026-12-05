@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
 import SignIn from './components/SignIn.jsx'
 import { authRequired, onAuth, type AuthUser } from './auth.js'
+import { ErrorBoundary, UiHost } from './ui.jsx'
 import './styles.css'
 
 function Root() {
@@ -20,6 +21,9 @@ function Root() {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Root />
+    <ErrorBoundary>
+      <Root />
+    </ErrorBoundary>
+    <UiHost />
   </React.StrictMode>
 )

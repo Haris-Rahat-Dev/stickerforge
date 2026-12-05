@@ -1131,3 +1131,83 @@ select {
 .caption-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; }
 .cropbox .caption-overlay { inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); }
 .link-drawer h2 { font-family: var(--font-display); font-weight: 400; font-size: 28px; margin: 0 40px 18px 0; }
+
+/* ── dialogs, toasts, crash screen (ui.tsx) ─────────────── */
+.btn-danger { background: var(--red); border-color: var(--red); color: #1f0a06; }
+.btn-danger:hover:not(:disabled) { filter: brightness(1.06); }
+
+/* A native <dialog>: the browser supplies the top layer, focus trap and Esc. */
+.sf-dialog {
+  margin: auto; padding: 0; border: 0; background: transparent; color: var(--ink);
+  width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: visible;
+}
+.sf-dialog::backdrop { background: rgba(6, 8, 5, 0.82); backdrop-filter: blur(7px); animation: sf-fade 0.18s ease both; }
+.sf-dialog-box {
+  position: relative; padding: 26px 26px 22px;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(47, 224, 108, 0.05), transparent 45%),
+    var(--panel);
+  border: 2px dashed var(--line-hot); border-radius: 18px;
+  box-shadow: 10px 10px 0 rgba(0, 0, 0, 0.55);
+  animation: sf-diecut 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+/* registration marks, as on the empty tray */
+.sf-dialog-box::before, .sf-dialog-box::after {
+  content: '+'; position: absolute;
+  font-family: var(--font-mono); font-size: 16px; color: var(--line-hot);
+}
+.sf-dialog-box::before { top: 4px; left: 10px; }
+.sf-dialog-box::after { bottom: 1px; right: 10px; }
+.sf-dialog-box h2 {
+  font-family: var(--font-display); font-weight: 400; font-size: 26px; line-height: 1.1;
+  letter-spacing: 0.03em; text-transform: uppercase; overflow-wrap: anywhere;
+}
+.sf-dialog-body { margin-top: 12px; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.sf-dialog-body b { color: var(--ink); font-weight: 600; }
+.sf-dialog-body p + p { margin-top: 8px; }
+.sf-dialog-input {
+  display: block; width: 100%; margin-top: 16px; padding: 11px 13px;
+  font-family: var(--font-mono); font-size: 15px; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line-hot); border-radius: 8px;
+}
+.sf-dialog-input:focus { outline: 2px solid var(--green); outline-offset: 2px; border-color: var(--green); }
+.sf-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.sf-dialog-actions .btn { min-height: 40px; }
+.sf-dialog-actions .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.toasts {
+  position: fixed; right: 24px; bottom: 92px; z-index: 120;
+  display: flex; flex-direction: column; gap: 10px; align-items: flex-end;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex; align-items: flex-start; gap: 10px;
+  max-width: min(400px, calc(100vw - 32px)); padding: 10px 8px 10px 14px;
+  background: var(--panel-2); border: 1px solid var(--line-hot); border-left: 4px solid var(--green);
+  border-radius: 10px; box-shadow: var(--shadow);
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 1.45;
+  animation: sf-diecut 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.toast-error { border-left-color: var(--red); }
+.toast-mark { color: var(--green); font-weight: 600; }
+.toast-error .toast-mark { color: var(--red); }
+.toast-text { flex: 1; padding-top: 1px; overflow-wrap: anywhere; }
+.toast .icon-btn { padding: 0 6px; font-size: 12px; }
+
+.crash-box { cursor: default; max-width: min(560px, calc(100vw - 32px)); }
+.crash-box h2 { font-family: var(--font-display); font-weight: 400; font-size: 40px; text-transform: uppercase; letter-spacing: 0.03em; }
+.crash-note { margin: 12px 0 14px; color: var(--muted); line-height: 1.5; }
+.crash-detail {
+  margin-bottom: 20px; padding: 10px 12px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--amber);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+}
+
+@media (max-width: 680px) {
+  .toasts { right: 16px; left: 16px; align-items: stretch; }
+  .toast { max-width: none; }
+  .sf-dialog-box { padding: 22px 18px 18px; }
+  .sf-dialog-actions .btn { flex: 1; min-height: 44px; }
+  .crash-box { padding: 40px 22px; }
+}

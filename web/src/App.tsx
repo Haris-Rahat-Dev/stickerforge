@@ -27,6 +27,7 @@ import StickerLibrary from './components/StickerLibrary.jsx'
 import StickerPicker from './components/StickerPicker.jsx'
 import LinkPhone from './components/LinkPhone.jsx'
 import { authRequired, signOutUser } from './auth.js'
+import { ask, askText, toast, toastError } from './ui.jsx'
 
 export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
@@ -105,7 +106,11 @@ export default function App() {
       if (!ok) continue
       // Same name and byte size as an upload still waiting: almost certainly the same clip.
       const twin = state.files?.find(x => x.originalName === f.name && x.sizeBytes === f.size)
-      if (twin && !confirm(`“${f.name}” is already uploaded.\n\nUpload it again anyway?`)) continue
+      if (twin && !await ask({
+        title: 'Already uploaded',
+        body: <p><b>{f.name}</b> is already waiting in staging. Upload it again anyway?</p>,
+        action: 'Upload again',
+      })) continue
       const key = `${f.name}-${f.size}-${Math.random().toString(36).slice(2)}`
       dispatch({ type: 'uploadStart', upload: { key, name: f.name, progress: 0 } })
       try {
@@ -119,7 +124,7 @@ export default function App() {
         }
       } catch (err) {
         dispatch({ type: 'uploadDone', key })
-        alert(`Failed: ${f.name}\n${err instanceof Error ? err.message : 'unknown error'}`)
+        toast(`${f.name} — ${err instanceof Error ? err.message : 'upload failed'}`, 'error')
       }
     }
   }
@@ -155,7 +160,7 @@ export default function App() {
     const files = await listFiles()
     const f = files.find(x => x.id === s.fileId)
     if (!f) {
-      alert('Source file is no longer available')
+      toast('The original video is gone, so this sticker can no longer be edited', 'error')
       return
     }
     const pack = activePack(state)
@@ -193,9 +198,21 @@ export default function App() {
 
   const onDeleteSticker = async (s: StickerView): Promise<void> => {
     const packs = packsByJob[s.jobId] ?? []
-    const where = packs.length ? `\n\nIt is used in: ${packs.join(', ')}.` : ''
-    if (!confirm(`Delete “${s.name}” everywhere?${where}\n\nThis cannot be undone.`)) return
-    await deleteSticker(s.jobId)
+    if (!await ask({
+      title: 'Delete sticker?',
+      body: <>
+        <p><b>{s.name}</b> is deleted everywhere. This cannot be undone.</p>
+        {packs.length > 0 && <p>It is removed from: <b>{packs.join(', ')}</b>.</p>}
+      </>,
+      action: 'Delete sticker',
+      danger: true,
+    })) return
+    try {
+      await deleteSticker(s.jobId)
+      toast('Sticker deleted')
+    } catch (err) {
+      toastError(err, 'Could not delete the sticker')
+    }
     await Promise.all([refreshPacks(), refreshStickers()])
   }
 
@@ -235,41 +252,74 @@ export default function App() {
   const setPublisher = async (): Promise<void> => {
     const pack = activePack(state)
     if (!pack) return
-    const publisher = prompt('Publisher — shown under the pack name in WhatsApp', pack.publisher)?.trim()
+    const publisher = await askText({
+      title: 'Publisher',
+      body: 'Shown under the pack name in WhatsApp.',
+      action: 'Save',
+      initial: pack.publisher,
+    })
     if (!publisher || publisher === pack.publisher) return
-    await updatePack(pack.code, { publisher }).catch(err => alert(err instanceof Error ? err.message : 'Could not save'))
+    await updatePack(pack.code, { publisher })
+      .then(() => toast('Publisher saved'))
+      .catch(err => toastError(err, 'Could not save the publisher'))
     await refreshPacks()
   }
 
   const setTray = async (jobId: string): Promise<void> => {
     const code = state.activeCode
     if (!code) return
-    await updatePack(code, { trayJobId: jobId }).catch(err => alert(err instanceof Error ? err.message : 'Could not save'))
+    await updatePack(code, { trayJobId: jobId })
+      .then(() => toast('Pack icon set'))
+      .catch(err => toastError(err, 'Could not set the pack icon'))
     await refreshPacks()
   }
 
   const newPack = async (): Promise<void> => {
-    const name = prompt('Name this pack', `Pack ${state.packs.length + 1}`)?.trim()
+    const name = await askText({
+      title: 'New pack',
+      body: 'A pack is 3–30 stickers. You can rename it later.',
+      action: 'Create pack',
+      initial: `Pack ${state.packs.length + 1}`,
+    })
     if (!name) return
-    const p = await createPack(name)
-    await refreshPacks()
-    openPack(p.code)
+    try {
+      const p = await createPack(name)
+      await refreshPacks()
+      openPack(p.code)
+    } catch (err) {
+      toastError(err, 'Could not create the pack')
+    }
   }
 
   const renamePackByCode = async (code: string): Promise<void> => {
     const p = state.packs.find(x => x.code === code)
     if (!p) return
-    const name = prompt('Rename pack', p.name)?.trim()
+    const name = await askText({ title: 'Rename pack', action: 'Rename', initial: p.name })
     if (!name || name === p.name) return
-    await renamePack(code, name)
+    try {
+      await renamePack(code, name)
+      toast('Pack renamed')
+    } catch (err) {
+      toastError(err, 'Could not rename the pack')
+    }
     await refreshPacks()
   }
 
   const deletePackByCode = async (code: string): Promise<void> => {
     const p = state.packs.find(x => x.code === code)
     if (!p) return
-    if (!confirm(`Delete pack "${p.name}"? Stickers used only by this pack are removed too.`)) return
-    await deletePack(code)
+    if (!await ask({
+      title: 'Delete pack?',
+      body: <p><b>{p.name}</b> is deleted, along with any stickers used only by this pack. This cannot be undone.</p>,
+      action: 'Delete pack',
+      danger: true,
+    })) return
+    try {
+      await deletePack(code)
+      toast('Pack deleted')
+    } catch (err) {
+      toastError(err, 'Could not delete the pack')
+    }
     await refreshPacks()
   }
 
@@ -277,15 +327,14 @@ export default function App() {
     const pack = activePack(state)
     if (!pack) return
     const editable = pack.stickers.filter(s => s.editable).length
-    if (
-      editable > 0 &&
-      !confirm(
-        `Build "${pack.name}"?\n\nThis deletes the original videos for ${editable} sticker` +
-          `${editable === 1 ? '' : 's'}. The stickers keep working and the pack can still be ` +
-          `rebuilt — but they can no longer be re-cropped or re-trimmed.`
-      )
-    )
-      return
+    if (editable > 0 && !await ask({
+      title: 'Build pack?',
+      body: <>
+        <p>Building <b>{pack.name}</b> deletes the original {editable === 1 ? 'video' : 'videos'} for <b>{editable} sticker{editable === 1 ? '' : 's'}</b>.</p>
+        <p>The stickers keep working and the pack can still be rebuilt, but they can no longer be re-cropped or re-trimmed.</p>
+      </>,
+      action: 'Build pack',
+    })) return
     dispatch({ type: 'buildStart' })
     try {
       const manifest = await buildPack(pack.code, e => dispatch({ type: 'buildProgress', ...e }))
@@ -305,7 +354,12 @@ export default function App() {
 
   const onDiscardStaged = async (fileId: string): Promise<void> => {
     const name = state.staged.find(x => x.id === fileId)?.originalName ?? 'this upload'
-    if (!confirm(`Discard “${name}”?\n\nThe upload is deleted from the server. This cannot be undone.`)) return
+    if (!await ask({
+      title: 'Discard upload?',
+      body: <p><b>{name}</b> is deleted from the server. This cannot be undone.</p>,
+      action: 'Discard',
+      danger: true,
+    })) return
     await deleteFile(fileId).catch(() => {})
     dispatch({ type: 'discard', fileId })
   }
@@ -321,7 +375,7 @@ export default function App() {
       const manifest = await fetchPackManifest(code)
       dispatch({ type: 'showInstall', manifest })
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'No built pack found')
+      toastError(err, 'No built pack found')
     }
   }
 
