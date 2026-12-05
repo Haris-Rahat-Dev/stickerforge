@@ -1103,6 +1103,17 @@ app.use((err: unknown, req: express.Request, res: express.Response, _next: expre
   res.status(500).json({ error: message })
 })
 
+// Liveness for deploy.sh and uptime checks. Outside /api so it needs no sign-in, and it
+// says nothing about any user's data.
+const BOOTED_AT = Date.now()
+app.get('/healthz', (_req, res) => {
+  res.json({
+    ok: true,
+    uptimeSeconds: Math.round((Date.now() - BOOTED_AT) / 1000),
+    encodes: { active: encodeQueue.active, queued: encodeQueue.queued },
+  })
+})
+
 if (fs.existsSync(WEB_DIST)) {
   app.use(express.static(WEB_DIST))
   app.get(/^(?!\/api\/).*/, (_req, res) => {

@@ -26,4 +26,8 @@ rsync -az package.json package-lock.json "$VM:$REMOTE_DIR/"
 echo "→ restart service"
 ssh "$VM" 'sudo systemctl restart stickerforge && sleep 2 && systemctl is-active stickerforge'
 
+echo "→ health check"
+# The unit being "active" only means the process started; this proves it is answering.
+ssh "$VM" 'curl -fsS --retry 5 --retry-delay 2 --retry-connrefused http://127.0.0.1:${PORT:-3210}/healthz' && echo
+
 echo "✓ deployed to $VM (data/ untouched)"
