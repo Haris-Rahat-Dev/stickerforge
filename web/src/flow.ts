@@ -134,13 +134,35 @@ export function reducer(s: FlowState, a: Action): FlowState {
   }
 }
 
-export const initialState = (): FlowState => ({
-  route: 'packs',
-  activeCode: null,
+export interface Location { route: Route; code: string | null }
+
+const PACK_PATH = /^\/pack\/([a-z0-9-]{1,32})\/?$/
+
+/**
+ * The screen a URL names: `/` home, `/pack/<code>` a pack canvas, `/stickers` the library.
+ * Anything else is home, so a mistyped or stale link never lands on a blank page.
+ */
+export function parsePath(pathname: string): Location {
+  const pack = PACK_PATH.exec(pathname)
+  if (pack) return { route: 'pack', code: pack[1] }
+  if (/^\/stickers\/?$/.test(pathname)) return { route: 'stickers', code: null }
+  return { route: 'packs', code: null }
+}
+
+/** The URL of the screen the state is showing — the inverse of parsePath. */
+export function pathOf(s: Pick<FlowState, 'route' | 'activeCode'>): string {
+  if (s.route === 'pack' && s.activeCode) return `/pack/${s.activeCode}`
+  return s.route === 'stickers' ? '/stickers' : '/'
+}
+
+export const initialState = (at: Location = { route: 'packs', code: null }): FlowState => ({
+  route: at.route,
+  activeCode: at.route === 'pack' ? at.code : null,
   packs: [],
   packsLoaded: false,
   files: null,
-  shelfLoading: false,
+  // Opened straight onto a pack (reload, shared link): its shelf is still to be fetched.
+  shelfLoading: at.route === 'pack',
   staged: [],
   uploading: [],
   encoding: {},

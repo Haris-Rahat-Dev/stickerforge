@@ -226,3 +226,26 @@ test('uploads and discards keep the cached uploads in step', () => {
   const s2 = reducer(s1, { type: 'discard', fileId: 'a' })
   assert.deepEqual(s2.files!.map(f => f.id), ['b'])
 })
+
+test('every screen has a URL, and the URL leads back to it', async () => {
+  const { parsePath, pathOf, initialState } = await import('../src/flow.ts')
+  for (const at of [
+    { route: 'packs' as const, code: null },
+    { route: 'stickers' as const, code: null },
+    { route: 'pack' as const, code: '60e4f0fbc010' },
+  ]) {
+    const s = initialState(at)
+    assert.deepEqual(parsePath(pathOf(s)), at)
+  }
+  assert.equal(pathOf(initialState({ route: 'pack', code: '60e4f0fbc010' })), '/pack/60e4f0fbc010')
+  // Opened straight onto a pack: the shelf shows placeholders until its fetch lands.
+  assert.equal(initialState({ route: 'pack', code: '60e4f0fbc010' }).shelfLoading, true)
+})
+
+test('an unknown or malformed path is home, never a blank screen', async () => {
+  const { parsePath } = await import('../src/flow.ts')
+  for (const p of ['/nope', '/pack/', '/pack/UPPER', '/pack/a/b', '/stickers/x', '']) {
+    assert.deepEqual(parsePath(p), { route: 'packs', code: null })
+  }
+  assert.deepEqual(parsePath('/stickers/'), { route: 'stickers', code: null })
+})

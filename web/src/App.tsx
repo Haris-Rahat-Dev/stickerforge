@@ -18,7 +18,7 @@ import {
 import { encodeShort } from './preset.js'
 import type { FileRecord, StickerView } from './types.js'
 import type { PackSummary } from './api.js'
-import { reducer, initialState, activePack, shelfFiles } from './flow.js'
+import { reducer, initialState, activePack, shelfFiles, parsePath, pathOf } from './flow.js'
 import Editor from './components/Editor.jsx'
 import PacksHome from './components/PacksHome.jsx'
 import PackCanvas from './components/PackCanvas.jsx'
@@ -30,7 +30,8 @@ import { authRequired, signOutUser } from './auth.js'
 import { ask, askText, toast, toastError } from './ui.jsx'
 
 export default function App() {
-  const [state, dispatch] = useReducer(reducer, undefined, initialState)
+  // Start on the screen the URL names, so a reload or a pasted link lands where it was.
+  const [state, dispatch] = useReducer(reducer, undefined, () => initialState(parsePath(window.location.pathname)))
   // null until the library's first fetch lands, so it shows placeholders, not "no stickers".
   const [allStickers, setAllStickers] = useState<StickerView[] | null>(null)
   const [dragOver, setDragOver] = useState(false)
@@ -68,9 +69,38 @@ export default function App() {
 
   // Packs and uploads in parallel at start: the canvas then opens complete.
   useEffect(() => {
+    if (state.route === 'pack' && state.activeCode) { void hydrateShelf(state.activeCode); return }
     void refreshPacks()
     void listFiles().then(files => dispatch({ type: 'setFiles', files })).catch(() => {})
-  }, [])
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The address bar follows the screen: a new history entry per navigation, so the
+  // browser's back button and reload behave like on any other site.
+  useEffect(() => {
+    const path = pathOf(state)
+    if (path !== window.location.pathname) window.history.pushState(null, '', path)
+  }, [state.route, state.activeCode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back/forward: show the screen that entry names. Overlays belong to the screen they
+  // were opened on, so they close; the effect above then finds the URL already right.
+  useEffect(() => {
+    const onPop = (): void => {
+      setEditorTarget(null)
+      setPickerOpen(false)
+      setLinkOpen(false)
+      const at = parsePath(window.location.pathname)
+      if (at.route === 'pack' && at.code) openPack(at.code)
+      else dispatch({ type: at.route === 'stickers' ? 'openStickers' : 'closePack' })
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeName = activePack(state)?.name
+  useEffect(() => {
+    const screen = state.route === 'stickers' ? 'All stickers' : state.route === 'pack' ? activeName : null
+    document.title = screen ? `${screen} — StickerForge` : 'StickerForge — Die-Cut Video Stickers'
+  }, [state.route, activeName])
 
   useEffect(() => {
     if (state.route === 'stickers' || pickerOpen) {
@@ -454,7 +484,13 @@ export default function App() {
         />
       )}
 
-      {state.route === 'pack' && !active && (
+      {state.route === 'pack' && !active && !state.packsLoaded && (
+        <main className="empty" style={{ cursor: 'default' }}>
+          <div className="empty-box" aria-busy="true">Opening pack…</div>
+        </main>
+      )}
+
+      {state.route === 'pack' && !active && state.packsLoaded && (
         <main className="empty">
           <div className="empty-box">
             <h2>Pack not found</h2>
