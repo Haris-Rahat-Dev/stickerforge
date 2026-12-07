@@ -121,7 +121,7 @@ Good meme defaults: square crop, black-border auto available, 2–4s (budget-cap
 - Android is native Java from WhatsApp’s sample contract — not RN/Capacitor. Provider authority must start with the package name: `com.stickerforge.app.stickercontentprovider`.
 - iOS: no public provider API. Web download + Sticker.ly is the interim.
 - No packs-as-product/feed/remix until a pack has landed in WhatsApp from **our** app.
-- UI identity: **Mint** — pale mint canvas, white rounded surfaces, deep-green accent, pastel sticker tiles, pill buttons; Fredoka headings + Nunito body (bundled). Tokens live in `:root` of `web/src/styles.css`. No all-caps labels, mono type, dashed borders, grain or hard offset shadows — the old die-cut print-shop look was retired as retro. Anton stays bundled only because captions are drawn onto stickers in it (`caption.ts`).
+- UI identity: **Mint** — pale mint canvas, white rounded surfaces, deep-green accent, pastel sticker tiles, pill buttons; Fredoka headings + Nunito body (bundled). Tokens live in `:root` of `web/src/styles.css`. No all-caps labels, mono type, dashed borders, grain or hard offset shadows — the old die-cut print-shop look was retired as retro. Anton stays bundled only because captions are drawn onto stickers in it (`caption.ts`). The Android app carries the same look: tokens in `res/values/colors.xml`, Fredoka/Nunito as static TTFs in `res/font` (instanced from the web's variable fonts), pill buttons, white cards with elevation. To see it on an emulator, build with `-PapiBase=http://10.0.2.2:3210` and open `stickerforge://pack/<code>` via `adb shell am start`.
 
 ## Model: Source / Sticker / Pack
 

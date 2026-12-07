@@ -269,7 +269,7 @@ public class MainActivity extends AppCompatActivity
         deliveredPack = true;
         stickerTotal = finished.entries.size();
         statusIcon.setImageResource(R.drawable.ic_check);
-        statusText.setTextColor(color(R.color.sf_green));
+        statusText.setTextColor(color(R.color.sf_green_text));
         statusText.setText(getString(R.string.status_ready, stickerTotal));
         progressRow.setVisibility(View.GONE);
         errorRow.setVisibility(View.GONE);
@@ -394,12 +394,12 @@ public class MainActivity extends AppCompatActivity
 
     private void setChipApproved() {
         whatsappChip.setText(R.string.whatsapp_approved);
-        setChip(R.drawable.chip_green, R.color.sf_green);
+        setChip(R.drawable.chip_green, R.color.sf_green_text);
     }
 
     private void showWhatsAppWaitingChip() {
         whatsappChip.setText(R.string.whatsapp_pending);
-        setChip(R.drawable.chip_amber, R.color.sf_amber);
+        setChip(R.drawable.chip_amber, R.color.sf_amber_text);
     }
 
     // ── hand off to WhatsApp ─────────────────────────────────────────────
@@ -449,7 +449,7 @@ public class MainActivity extends AppCompatActivity
                 : (dismissed ? R.string.result_cancelled : R.string.result_rejected);
         statusIcon.setImageResource(added ? R.drawable.ic_check : R.drawable.ic_alert);
         statusText.setText(message);
-        statusText.setTextColor(color(added ? R.color.sf_green : R.color.sf_amber));
+        statusText.setTextColor(color(added ? R.color.sf_green_text : R.color.sf_amber_text));
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         whatsappChip.setVisibility(View.VISIBLE);
         if (added) {
@@ -529,7 +529,7 @@ public class MainActivity extends AppCompatActivity
                     : failure;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (error == null) showShareStatus(R.drawable.ic_check, R.color.sf_green, getString(R.string.share_done, done));
+                if (error == null) showShareStatus(R.drawable.ic_check, R.color.sf_green_text, getString(R.string.share_done, done));
                 else showShareStatus(R.drawable.ic_alert, R.color.sf_red, error);
                 Toast.makeText(this, error == null ? getString(R.string.share_done, done) : error, Toast.LENGTH_LONG).show();
             });

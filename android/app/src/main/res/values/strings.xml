@@ -4,7 +4,7 @@
 
     <!-- brand strip -->
     <string name="brand_title">StickerForge</string>
-    <string name="brand_tagline">Pack importer · die-cut video stickers</string>
+    <string name="brand_tagline">Video stickers for WhatsApp</string>
     <string name="spec_format">Animated WebP</string>
     <string name="spec_count">Min 3</string>
 
@@ -19,7 +19,7 @@
     <string name="cancel_action">Cancel</string>
 
     <!-- status -->
-    <string name="status_empty">Nothing loaded yet. Enter a pack code and pull it down.</string>
+    <string name="status_empty">Nothing loaded yet. Scan a pack’s code, or type it in above.</string>
     <string name="link_saved">Phone linked — share clips to StickerForge to stage them</string>
     <string name="share_uploading">Uploading %1$d of %2$d…</string>
     <string name="share_done">%1$d sent to Staging on StickerForge</string>
@@ -55,9 +55,9 @@
     <string name="grid_label">Stickers in this pack</string>
     <string name="grid_count">%1$d / %2$d ready</string>
     <string name="slot_queued">Queued</string>
-    <string name="slot_downloading">fetching</string>
-    <string name="slot_ready">on device</string>
-    <string name="not_measured">not on disk</string>
+    <string name="slot_downloading">Fetching</string>
+    <string name="slot_ready">On device</string>
+    <string name="not_measured">Not on disk</string>
     <string name="slot_detail">%1$s · %2$s · %3$s</string>
     <string name="slot_failed">Tap to retry</string>
     <string name="slot_percent">%1$d%%</string>

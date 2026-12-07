@@ -22,12 +22,17 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:layout_marginStart="8dp"
-        android:layout_marginTop="6dp"
-        android:fontFamily="@font/plex_mono_semi_bold"
+        android:layout_marginStart="7dp"
+        android:layout_marginTop="7dp"
+        android:background="@drawable/chip_diecut"
+        android:paddingStart="6dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="2dp"
+        android:fontFamily="@font/nunito_bold"
         android:includeFontPadding="false"
         android:textColor="@color/sf_muted_dim"
-        android:textSize="10sp" />
+        android:textSize="11sp" />
 
     <TextView
         android:id="@+id/slotEmoji"
@@ -39,11 +44,7 @@
         android:ellipsize="end"
         android:includeFontPadding="false"
         android:maxLines="1"
-        android:shadowColor="@color/sf_shadow"
-        android:shadowDx="1"
-        android:shadowDy="1"
-        android:shadowRadius="0.5"
-        android:textColor="@color/sf_green_ink"
+        android:textColor="@color/sf_ink"
         android:textSize="15sp" />
 
     <TextView
@@ -52,7 +53,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:textSize="10sp"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <ProgressBar

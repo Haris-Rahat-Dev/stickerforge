@@ -141,7 +141,7 @@ final class StickerAdapter extends RecyclerView.Adapter<StickerAdapter.Holder> {
                     clearThumb();
                     state.setVisibility(View.VISIBLE);
                     state.setText(context.getString(R.string.slot_percent, slot.percent));
-                    state.setTextColor(context.getColor(R.color.sf_green_ink));
+                    state.setTextColor(context.getColor(R.color.sf_ink));
                     bar.setVisibility(View.VISIBLE);
                     bar.setProgress(slot.percent);
                     onPaper = true;
