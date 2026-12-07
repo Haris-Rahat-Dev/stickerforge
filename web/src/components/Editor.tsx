@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, type SeamLabel, type SeamPlan } from '../api.js'
-import type { ConvertRequest, CropRect, EstimateResult, FileRecord, FitMode, StickerSpec } from '../types.js'
+import type { ConvertRequest, ConvertSettings, CropRect, EstimateResult, FileRecord, FitMode, StickerSpec } from '../types.js'
 import { capFps, fpsChoices, MAX_STICKER_SEC, nextFitLength } from '../budget.js'
 import { FIT_ATTEMPTS, LONG_FPS, fitPresetLength, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
 import { renderCaption, type CaptionArt, type CaptionPos } from '../caption.js'
@@ -23,6 +23,8 @@ function squareInside(r: CropRect): CropRect {
  */
 export type EditorMode = 'short' | 'long' | 'custom'
 const SPEEDS = [1, 1.25, 1.5, 2, 3, 4, 6, 8]
+/** A touch screen has no space bar or arrow keys: leave the shortcuts out of the hints. */
+const TOUCH = typeof window !== 'undefined' && window.matchMedia('(hover: none) and (pointer: coarse)').matches
 
 /** Identity of an encode's settings, so a result can tell when the editor has moved on. */
 /**
@@ -32,9 +34,17 @@ const SPEEDS = [1, 1.25, 1.5, 2, 3, 4, 6, 8]
  */
 const settingsKey = ({ fileId: _f, minQ: _q, ...s }: ConvertRequest): string => JSON.stringify(s)
 
+/** A finished sticker's saved settings, so Fine-tune reopens it as it was made. */
+export interface EditorInitial {
+  settings: ConvertSettings & { caption?: { text: string; pos: CaptionPos } }
+  emojis: string[]
+}
+
 interface Draft {
   jobId: string
   key: string
+  /** The caption it was encoded with (same form as captionKey; '' for none). */
+  cap: string
   spec?: StickerSpec
   sizeBytes?: number
 }
@@ -42,11 +52,13 @@ interface Draft {
 export default function Editor({
   file,
   replaceAt,
+  initial,
   onClose,
   onAddedToPack,
 }: {
   file: FileRecord
   replaceAt?: number
+  initial?: EditorInitial
   onClose: () => void
   onAddedToPack?: (jobId: string, sizeBytes?: number, replaceAt?: number, emojis?: string[]) => void | Promise<void>
 }) {
@@ -59,26 +71,37 @@ export default function Editor({
   // A source already at or under 15fps has nothing for Long to trade.
   const offerLong = sourceFps > LONG_FPS
 
-  const [mode, setMode] = useState<EditorMode>(isImage ? 'custom' : 'short')
+  // Fine-tune: open in Custom on exactly the settings the sticker was made with. Nothing
+  // encodes until something is changed and Generate is pressed — opening in Short used to
+  // re-encode a plain clip and offer it as the replacement, dropping cuts and caption.
+  const was = initial?.settings
+  const wasSpeed = was && was.speed > 0 ? was.speed : 1
+  const [mode, setMode] = useState<EditorMode>(isImage || was ? 'custom' : 'short')
   const [presetStart, setPresetStart] = useState(0)
   const [presetLen, setPresetLen] = useState(Math.min(MAX_STICKER_SEC, duration))
   const [presetTick, setPresetTick] = useState(0)
 
-  const [spans, setSpans] = useState<Span[]>([{ start: 0, end: Math.min(MAX_STICKER_SEC, duration) }])
-  const [crop, setCrop] = useState<CropRect>(() => squareCrop(meta.width, meta.height))
-  const [pad, setPad] = useState(needsFraming)
+  const [spans, setSpans] = useState<Span[]>(() => {
+    const whole = [{ start: 0, end: Math.min(MAX_STICKER_SEC, duration) }]
+    if (!was) return whole
+    const saved = was.spans?.length ? was.spans : [{ start: was.start, end: was.end }]
+    const kept = normalizeSpans(saved, duration, Math.min(MAX_STICKER_SEC * wasSpeed, duration))
+    return kept.length ? kept : whole
+  })
+  const [crop, setCrop] = useState<CropRect>(() => was?.crop ?? squareCrop(meta.width, meta.height))
+  const [pad, setPad] = useState(was ? was.fit === 'contain' : needsFraming)
   const [cropDetecting, setCropDetecting] = useState(false)
-  const [border, setBorder] = useState(false)
-  const [fps, setFps] = useState(sourceFps)
+  const [border, setBorder] = useState(was?.border ?? false)
+  const [fps, setFps] = useState(was && choices.includes(was.fps) ? was.fps : sourceFps)
   // Playback speed. Measured: 4s of busy source at 2× fits at q70 (worst frame 0.987)
   // where the same 4s at 1× needs the blocky q30 — half the frames, same moment.
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useState(wasSpeed)
 
-  const [emojis, setEmojis] = useState<string[]>(['😂'])
+  const [emojis, setEmojis] = useState<string[]>(initial?.emojis.length ? initial.emojis : ['😂'])
   // Caption: typed text and position; `caption` is the rendered bitmap that both the
   // preview and the encode use, re-rendered when the text, position or border changes.
-  const [captionText, setCaptionText] = useState('')
-  const [captionPos, setCaptionPos] = useState<CaptionPos>('bottom')
+  const [captionText, setCaptionText] = useState(was?.caption?.text ?? '')
+  const [captionPos, setCaptionPos] = useState<CaptionPos>(was?.caption?.pos ?? 'bottom')
   const [caption, setCaption] = useState<CaptionArt | null>(null)
 
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -119,17 +142,29 @@ export default function Editor({
   const spansRef = useRef(activeSpans)
   spansRef.current = activeSpans
 
+  // The caption rides along in every mode: it used to exist only in Custom, so switching
+  // to a preset dropped it without a word.
+  const captionPart = caption ? { caption: { text: caption.text, pos: caption.pos, png: caption.png } } : {}
+  // The bitmap's size stands in for its pixels: the same words drawn for another inset differ.
+  const captionKey = caption ? `${caption.text}|${caption.pos}|${caption.png.length}` : ''
+  const captionKeyRef = useRef(captionKey)
+  captionKeyRef.current = captionKey
+  // The caption the current preset encode was started with.
+  const presetCaption = useRef('')
   const presetReq = (m: EditorMode, start: number, len: number): ConvertRequest =>
-    presetRequest(file, presetFps(m), start, len)
+    ({ ...presetRequest(file, presetFps(m), start, len), ...captionPart })
   const fit: FitMode = pad ? 'contain' : 'cover'
   const customReq: ConvertRequest = {
     fileId: file.id, start: spans[0].start, end: spans[spans.length - 1].end, spans,
     speed, fps, fit, padColor: '#000000', crop: pad ? null : crop, cropPos: 0.5, border,
-    ...(caption ? { caption: { text: caption.text, pos: caption.pos, png: caption.png } } : {}),
+    ...captionPart,
   }
 
   // A result is only worth adding while it still matches what the editor shows.
-  const fresh = !!draft && (mode !== 'custom' || draft.key === settingsKey(customReq))
+  // A preset's result also has to carry the caption as typed — not the one from before
+  // the last keystrokes, which is still on its way to a re-encode.
+  const captionSettled = captionText.trim().toUpperCase() === (caption?.text ?? '') && (!caption || caption.pos === captionPos)
+  const fresh = !!draft && (mode !== 'custom' ? draft.cap === captionKey && captionSettled : draft.key === settingsKey(customReq))
   const showingSticker = fresh && !showSource && !busy
   const showingRef = useRef(showingSticker)
   showingRef.current = showingSticker
@@ -156,7 +191,7 @@ export default function Editor({
         if (runRef.current === ticket) setBusy({ progress: e.progress, stage: e.stage })
       })
       if (runRef.current !== ticket) return null
-      return { jobId: id, key: settingsKey(req), spec: done.spec, sizeBytes: done.sizeBytes }
+      return { jobId: id, key: settingsKey(req), cap: req.caption ? `${req.caption.text}|${req.caption.pos}|${req.caption.png.length}` : '', spec: done.spec, sizeBytes: done.sizeBytes }
     } catch (err) {
       // A failed encode is never persisted; nothing left to discard.
       if (draftRef.current === id) { draftRef.current = null; sessionStorage.removeItem(draftKey) }
@@ -201,6 +236,7 @@ export default function Editor({
     const ticket = ++runRef.current
     const m = mode
     const start = presetStart
+    presetCaption.current = captionKeyRef.current
     void (async () => {
       setBusy({ progress: 0, stage: 'sizing the clip' })
       let len = await fitPresetLength(
@@ -358,10 +394,18 @@ export default function Editor({
   useEffect(() => {
     let live = true
     const t = setTimeout(() => {
-      void renderCaption(captionText, captionPos, border).then(art => { if (live) setCaption(art) })
+      // Presets never add the white border, whatever Custom last had switched on.
+      void renderCaption(captionText, captionPos, mode === 'custom' && border).then(art => { if (live) setCaption(art) })
     }, 200)
     return () => { live = false; clearTimeout(t) }
-  }, [captionText, captionPos, border])
+  }, [captionText, captionPos, border, mode])
+
+  // A preset re-encodes once the caption has settled (not on every keystroke).
+  useEffect(() => {
+    if (isImage || mode === 'custom' || captionKey === presetCaption.current) return
+    const t = setTimeout(() => setPresetTick(n => n + 1), 900)
+    return () => clearTimeout(t)
+  }, [captionKey, mode, isImage])
 
   // Live projection — Custom only. Presets measure the real encode instead.
   const estKey = JSON.stringify({ s: spans, c: pad ? null : crop, b: border, p: pad, f: fps, v: speed, t: caption?.url.length && `${caption.text}|${caption.pos}` })
@@ -428,6 +472,33 @@ export default function Editor({
     setSpans(normalizeSpans(next, duration, maxSpan))
   }
 
+  // Undo for the cuts. A drag changes them many times a second: it counts as one step.
+  const history = useRef<Span[][]>([])
+  const lastSpans = useRef(spans)
+  const lastChange = useRef(0)
+  const undoing = useRef(false)
+  const [canUndo, setCanUndo] = useState(false)
+  useEffect(() => {
+    const prev = lastSpans.current
+    lastSpans.current = spans
+    if (prev === spans || JSON.stringify(prev) === JSON.stringify(spans)) return
+    if (undoing.current) { undoing.current = false; return }
+    const now = performance.now()
+    if (now - lastChange.current > 500) {
+      history.current = [...history.current.slice(-49), prev]
+      setCanUndo(true)
+    }
+    lastChange.current = now
+  }, [spans])
+  const undo = (): void => {
+    const prev = history.current.pop()
+    if (!prev) return
+    undoing.current = true
+    lastChange.current = 0
+    setSpans(prev)
+    setCanUndo(history.current.length > 0)
+  }
+
   const cutAtPlayhead = (): void => {
     const t = currentTime
     const inSpan = spans.some(s => t > s.start + 0.05 && t < s.end - 0.05)
@@ -443,14 +514,18 @@ export default function Editor({
     : currentTime
 
   // Editor keys. Skipped while typing, and space is left to a focused button.
-  const keys = useRef({ togglePlay, stepFrame, markAt, cutAtPlayhead, mode, showingSticker })
-  keys.current = { togglePlay, stepFrame, markAt, cutAtPlayhead, mode, showingSticker }
+  const keys = useRef({ togglePlay, stepFrame, markAt, cutAtPlayhead, undo, mode, showingSticker })
+  keys.current = { togglePlay, stepFrame, markAt, cutAtPlayhead, undo, mode, showingSticker }
   useEffect(() => {
     if (isImage) return
     const onKey = (e: KeyboardEvent): void => {
       const el = e.target as HTMLElement
-      if (el.closest('input, textarea, select, [contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return
+      if (el.closest('input, textarea, select, [contenteditable]') || e.altKey) return
       const k = keys.current
+      if (e.metaKey || e.ctrlKey) {
+        if (e.key.toLowerCase() === 'z' && !e.shiftKey && k.mode === 'custom') { e.preventDefault(); k.undo() }
+        return
+      }
       if (e.key === ' ' && !el.closest('button')) {
         e.preventDefault()
         if (k.showingSticker) setShowSource(true)
@@ -458,9 +533,12 @@ export default function Editor({
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault()
         k.stepFrame(e.key === 'ArrowLeft' ? -1 : 1)
-      } else if (k.mode === 'custom' && (e.key === 'i' || e.key === 'o')) {
+      } else if (k.mode !== 'custom' || k.showingSticker) {
+        // The playhead is following the sticker, and the In/Out/Cut buttons are hidden:
+        // a stray key here cut at a position nobody could see and threw the result away.
+      } else if (e.key === 'i' || e.key === 'o') {
         k.markAt(e.key === 'i' ? 'in' : 'out')
-      } else if (k.mode === 'custom' && e.key === 'c') {
+      } else if (e.key === 'c') {
         k.cutAtPlayhead()
       }
     }
@@ -622,7 +700,7 @@ export default function Editor({
               )}
             </div>
             {/* Fit whole: the output square is this box, so the caption sits on it as-is. */}
-            {mode === 'custom' && pad && !showingSticker && caption && (
+            {(mode !== 'custom' || pad) && !showingSticker && caption && (
               <img className="caption-overlay" src={caption.url} alt="" />
             )}
           </div>
@@ -673,6 +751,7 @@ export default function Editor({
                   <button className="btn btn-ghost btn-sm" onClick={() => markAt('in')} title="Set the cut's start here (I)">[ In</button>
                   <button className="btn btn-ghost btn-sm" onClick={() => markAt('out')} title="Set the cut's end here (O)">Out ]</button>
                   <button className="btn btn-ghost btn-sm" onClick={cutAtPlayhead} title="Split the cut here, or add a new one at the playhead (C)"><Icon name="scissors" /> Cut</button>
+                  <button className="btn btn-ghost btn-sm" disabled={!canUndo} onClick={undo} title="Undo the last change to the cuts (⌘/Ctrl-Z)">Undo</button>
                 </>
               )}
               <button
@@ -747,8 +826,10 @@ export default function Editor({
             ))}
             <p className="tl-hint">
               {mode === 'custom'
-                ? <>Drag a cut’s handles to trim, its body to move · click or drag the ruler to scrub · space play · ←/→ frame · I/O set in/out · C cut{spans.length > 1 ? ' · ✕ removes a cut' : ''} · ⌘/Ctrl-scroll to zoom</>
-                : <>Slide the window to pick the moment — it re-encodes when you let go. The length is whatever fits at {presetFps(mode)}fps. Space play · ←/→ frame.</>}
+                ? TOUCH
+                  ? <>Drag a cut’s handles to trim, its body to move · tap or drag the ruler to scrub{spans.length > 1 ? ' · ✕ removes a cut' : ''}</>
+                  : <>Drag a cut’s handles to trim, its body to move · click or drag the ruler to scrub · space play · ←/→ frame · I/O set in/out · C cut · ⌘/Ctrl-Z undo{spans.length > 1 ? ' · ✕ removes a cut' : ''} · ⌘/Ctrl-scroll to zoom</>
+                : <>Slide the window to pick the moment — it re-encodes when you let go. The length is whatever fits at {presetFps(mode)}fps.{TOUCH ? '' : ' Space play · ←/→ frame.'}</>}
             </p>
           </section>
         )}
@@ -765,7 +846,7 @@ export default function Editor({
             </div>
           )}
 
-          {mode === 'custom' && (
+          {
             <div className="fps-row">
               <span className="ctl-label">Caption</span>
               <div className="caption-row">
@@ -774,12 +855,12 @@ export default function Editor({
                   maxLength={80}
                   placeholder="meme text — optional"
                   value={captionText}
-                  disabled={!!busy}
+                  disabled={!!busy && mode === 'custom'}
                   onChange={e => setCaptionText(e.target.value)}
                 />
                 <div className="seg">
                   {(['top', 'bottom'] as const).map(p => (
-                    <button key={p} className={`seg-btn ${captionPos === p ? 'active' : ''}`} disabled={!!busy} onClick={() => setCaptionPos(p)}>
+                    <button key={p} className={`seg-btn ${captionPos === p ? 'active' : ''}`} disabled={!!busy && mode === 'custom'} onClick={() => setCaptionPos(p)}>
                       {p === 'top' ? 'Top' : 'Bottom'}
                     </button>
                   ))}
@@ -787,7 +868,7 @@ export default function Editor({
               </div>
               <span className="fps-note">Burned into every frame, exactly as the preview shows it.</span>
             </div>
-          )}
+          }
 
           <div className="fps-row">
             <span className="ctl-label">Emojis</span>
@@ -883,6 +964,9 @@ export default function Editor({
 
           {isImage && !fresh && (
             <p className="tl-hint">Still image — it becomes a motionless sticker. Frame it above, then Generate to see it.</p>
+          )}
+          {mode === 'custom' && was && !draft && !busy && (
+            <p className="tl-hint">Opened with this sticker’s own settings. Change what you like, then Generate to see the new one — the sticker in the pack stays as it is until you replace it.</p>
           )}
           {mode === 'custom' && draft && !fresh && !busy && (
             <p className="tl-hint">You changed something since the last result — Generate again to see it.</p>

@@ -14,12 +14,13 @@ import {
   deleteSticker,
   setStickerEmojis,
   updatePack,
+  getJob,
 } from './api.js'
 import { encodeShort } from './preset.js'
 import type { FileRecord, StickerView } from './types.js'
 import type { PackSummary } from './api.js'
 import { reducer, initialState, activePack, shelfFiles, parsePath, pathOf } from './flow.js'
-import Editor from './components/Editor.jsx'
+import Editor, { type EditorInitial } from './components/Editor.jsx'
 import PacksHome from './components/PacksHome.jsx'
 import PackCanvas from './components/PackCanvas.jsx'
 import InstallDrawer from './components/InstallDrawer.jsx'
@@ -39,7 +40,7 @@ export default function App() {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
   const [batching, setBatching] = useState(false)
-  const [editorTarget, setEditorTarget] = useState<{ file: FileRecord; replaceAt?: number } | null>(null)
+  const [editorTarget, setEditorTarget] = useState<{ file: FileRecord; replaceAt?: number; initial?: EditorInitial } | null>(null)
   const replaceIndexRef = useRef<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -181,22 +182,24 @@ export default function App() {
 
   const onFineTune = async (s: StickerView): Promise<void> => {
     if (!s.editable) return
-    const stagedFile = state.staged.find(f => f.id === s.fileId)
-    if (stagedFile) {
+    try {
+      const f = state.staged.find(x => x.id === s.fileId) ?? (await listFiles()).find(x => x.id === s.fileId)
+      if (!f) {
+        toast('The original video is gone, so this sticker can no longer be edited', 'error')
+        return
+      }
+      // The settings it was made with, so the editor reopens on the same cuts and caption.
+      const job = await getJob(s.jobId)
       const pack = activePack(state)
       const replaceAt = pack?.stickers.findIndex(x => x.jobId === s.jobId)
-      setEditorTarget({ file: stagedFile, replaceAt: replaceAt !== -1 ? replaceAt : undefined })
-      return
+      setEditorTarget({
+        file: f,
+        replaceAt: replaceAt !== -1 ? replaceAt : undefined,
+        initial: { settings: job.settings, emojis: s.emojis },
+      })
+    } catch (err) {
+      toastError(err, 'Could not open this sticker for editing')
     }
-    const files = await listFiles()
-    const f = files.find(x => x.id === s.fileId)
-    if (!f) {
-      toast('The original video is gone, so this sticker can no longer be edited', 'error')
-      return
-    }
-    const pack = activePack(state)
-    const replaceAt = pack?.stickers.findIndex(x => x.jobId === s.jobId)
-    setEditorTarget({ file: f, replaceAt: replaceAt !== -1 ? replaceAt : undefined })
   }
 
   const onReplace = (s: StickerView): void => {
@@ -539,6 +542,7 @@ export default function App() {
         <Editor
           file={editorTarget.file}
           replaceAt={editorTarget.replaceAt}
+          initial={editorTarget.initial}
           onClose={() => setEditorTarget(null)}
           onAddedToPack={onCommitted}
         />
