@@ -27,7 +27,7 @@ export default function InstallDrawer({
     QRCode.toDataURL(deepLink, {
       margin: 1,
       width: 320,
-      color: { dark: '#1c2015', light: '#ece5dd' },
+      color: { dark: '#12312a', light: '#ffffff' },
     })
       .then(setQr)
       .catch(() => setQr(null))
@@ -45,7 +45,7 @@ export default function InstallDrawer({
                 {building ? 'Rebuilding…' : <><Icon name="refresh" /> Rebuild</>}
               </button>
               {building && buildProgress && (
-                <span className="muted" style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>
+                <span className="muted" style={{ fontSize: 13 }}>
                   {buildProgress.stage} · {Math.round(buildProgress.progress * 100)}%
                 </span>
               )}

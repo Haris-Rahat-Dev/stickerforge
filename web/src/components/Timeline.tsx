@@ -361,10 +361,10 @@ export default function Timeline({
       </div>
 
       <div className="tl-foot">
-        <span className="tl-io"><b>IN</b> {clock(first?.start ?? 0, long)}</span>
-        <span className="tl-io"><b>OUT</b> {clock(last?.end ?? 0, long)}</span>
+        <span className="tl-io"><b>In</b> {clock(first?.start ?? 0, long)}</span>
+        <span className="tl-io"><b>Out</b> {clock(last?.end ?? 0, long)}</span>
         <span className={`tl-io ${overLimit ? 'tl-span-bad' : ''}`}>
-          <b>KEPT</b> {kept.toFixed(2)}s{speed !== 1 ? ` → ${(kept / speed).toFixed(2)}s at ${speed}×` : ''}{spans.length > 1 ? ` · ${spans.length} cuts` : ''}{overLimit ? ` — over ${maxSpan.toFixed(1)}s` : ''}
+          <b>Kept</b> {kept.toFixed(2)}s{speed !== 1 ? ` → ${(kept / speed).toFixed(2)}s at ${speed}×` : ''}{spans.length > 1 ? ` · ${spans.length} cuts` : ''}{overLimit ? ` — over ${maxSpan.toFixed(1)}s` : ''}
         </span>
         <span className="tl-zoom">
           <button className="tl-zoom-btn" disabled={zoom <= 1} onClick={() => zoomTo(zoom / 1.5)} title="Zoom out (⌘/Ctrl + scroll)">−</button>

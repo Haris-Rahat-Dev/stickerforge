@@ -656,7 +656,7 @@ export default function Editor({
             <div className="tl-transport">
               {showingSticker ? (
                 <span className="tl-following-note">
-                  ● STICKER LOOP · {stickerOut.toFixed(1)}s / {stickerDur.toFixed(1)}s — green playhead = where it is in the source
+                  ● Sticker loop · {stickerOut.toFixed(1)}s / {stickerDur.toFixed(1)}s — green playhead = where it is in the source
                 </span>
               ) : (
                 <>
@@ -717,7 +717,7 @@ export default function Editor({
               <div className="seam-note">
                 {note.seams.filter(sm => !note.single || sm.applied).map(sm => (
                   <p key={sm.index} className={`seam-line seam-${sm.applied ? sm.best.label : sm.label}`}>
-                    <b>{sm.kind === 'loop' ? 'LOOP' : `CUT ${sm.index + 1}`}</b>{' '}
+                    <b>{sm.kind === 'loop' ? 'Loop' : `Cut ${sm.index + 1}`}</b>{' '}
                     {sm.applied
                       ? <>{SEAM_TEXT[sm.label]} → <strong>{SEAM_TEXT[sm.best.label]}</strong></>
                       : sm.label === 'shot'
@@ -736,7 +736,7 @@ export default function Editor({
             )}
             {warnings.map(w => (
               <p key={`${w.piece}-${w.kind}`} className="seam-line seam-warn">
-                <b>{spans.length > 1 ? `PIECE ${w.piece + 1}` : 'CLIP'}</b>{' '}
+                <b>{spans.length > 1 ? `Piece ${w.piece + 1}` : 'Clip'}</b>{' '}
                 {w.kind === 'ends-blank' ? <>runs into black at {w.at.toFixed(2)}s — the loop jumps out of it</> : <>starts on black until {w.at.toFixed(2)}s</>}
                 {mode === 'custom' && (
                   <button className="btn btn-sm" onClick={() => fixBlank(w.piece, w.kind, w.at)}>

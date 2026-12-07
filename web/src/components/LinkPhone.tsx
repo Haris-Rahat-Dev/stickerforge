@@ -14,7 +14,7 @@ export default function LinkPhone({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     let live = true
     linkPhone()
-      .then(({ link }) => QRCode.toDataURL(link, { margin: 1, width: 320, color: { dark: '#1c2015', light: '#ece5dd' } }))
+      .then(({ link }) => QRCode.toDataURL(link, { margin: 1, width: 320, color: { dark: '#12312a', light: '#ffffff' } }))
       .then(url => { if (live) setQr(url) })
       .catch(err => { if (live) setError(err instanceof Error ? err.message : 'Could not create a link') })
     return () => { live = false }

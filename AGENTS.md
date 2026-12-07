@@ -56,7 +56,7 @@ System deps: **Node 22.5+** (uses the built-in `node:sqlite` for persistence —
 ## Architecture
 
 ```
-web/                 React+Vite editor (die-cut print-shop UI)
+web/                 React+Vite editor (Mint UI: light, rounded)
 server/src/
   index.ts           Express routes, files/jobs maps (SQLite-backed)
   db.ts              node:sqlite persistence — files + done jobs survive restart
@@ -79,7 +79,7 @@ Dev: two processes (Vite HMR + API). Production/`npm start`: Express serves `web
 
 Flow: **packs home → pack canvas → build → install drawer**. The home screen lists your packs. Opening one shows the canvas: a **staging shelf** of uploaded-but-uncommitted sources on top, collapsed to nothing when empty, above the **sticker sheet** that is the pack itself (drag to reorder, outlined empty slots below three). Editing a staged source in the editor and committing it moves it down into the sheet. At ≥3, Build assembles the WebP pack, **deletes the sources**, and opens the install drawer over the canvas.
 
-**Loading states.** Nothing renders a false empty state while a fetch is in flight: `packsLoaded`, a `null` sticker list and `shelfLoading` drive shimmer placeholders (`.skeleton`, `.skel-line`, `.skel-card` — exempt from the cards' die-cut entrance or they're invisible while needed). Uploads are fetched with packs at start and cached in `state.files`, so opening a pack derives its shelf immediately and refreshes behind it — the shelf used to pop in ~0.4s after the sheet over Tailscale and shove it down. Images fade in over a shimmer (`.fade-img` → `.is-ready`, also on error so a missing file never shimmers forever); a pack's tray is only requested once it's built. To see these locally, put a proxy that delays `/api/*` in front of Vite — the local API is too fast to show them.
+**Loading states.** Nothing renders a false empty state while a fetch is in flight: `packsLoaded`, a `null` sticker list and `shelfLoading` drive shimmer placeholders (`.skeleton`, `.skel-line`, `.skel-card` — exempt from the cards' entrance animation or they're invisible while needed). Uploads are fetched with packs at start and cached in `state.files`, so opening a pack derives its shelf immediately and refreshes behind it — the shelf used to pop in ~0.4s after the sheet over Tailscale and shove it down. Images fade in over a shimmer (`.fade-img` → `.is-ready`, also on error so a missing file never shimmers forever); a pack's tray is only requested once it's built. To see these locally, put a proxy that delays `/api/*` in front of Vite — the local API is too fast to show them.
 
 App state is one reducer with three routes (`web/src/flow.ts`): `packs`, `pack`, and `stickers`. Each route has a URL (`/`, `/pack/<code>`, `/stickers`; `parsePath`/`pathOf` in `flow.ts`) kept in step with the History API in `App.tsx`, so reload, back and forward work; overlays (editor, drawers) are not in the URL and close on back. There is no router dependency and no localStorage — identity is a Firebase Auth uid when configured, otherwise an anonymous `sf_uid` cookie.
 
@@ -119,7 +119,7 @@ Good meme defaults: square crop, black-border auto available, 2–4s (budget-cap
 - Android is native Java from WhatsApp’s sample contract — not RN/Capacitor. Provider authority must start with the package name: `com.stickerforge.app.stickercontentprovider`.
 - iOS: no public provider API. Web download + Sticker.ly is the interim.
 - No packs-as-product/feed/remix until a pack has landed in WhatsApp from **our** app.
-- UI identity: die-cut print shop — Anton headlines, IBM Plex Mono labels, moss/cream/forge-green, hard stamp shadows, dashed die-cut, registration marks. Don’t generic-dark-app it.
+- UI identity: **Mint** — pale mint canvas, white rounded surfaces, deep-green accent, pastel sticker tiles, pill buttons; Fredoka headings + Nunito body (bundled). Tokens live in `:root` of `web/src/styles.css`. No all-caps labels, mono type, dashed borders, grain or hard offset shadows — the old die-cut print-shop look was retired as retro. Anton stays bundled only because captions are drawn onto stickers in it (`caption.ts`).
 
 ## Model: Source / Sticker / Pack
 

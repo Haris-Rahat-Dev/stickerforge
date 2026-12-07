@@ -63,9 +63,9 @@ export function Icon({ name, label }: { name: IconName; label?: string }) {
 export function Logo() {
   return (
     <svg className="logo" viewBox="0 0 56 56" role="img" aria-label="StickerForge">
-      <path d="M14 4h28a10 10 0 0 1 10 10v20L34 52H14A10 10 0 0 1 4 42V14A10 10 0 0 1 14 4z" fill="#2fe06c" />
-      <path d="M52 34H42a8 8 0 0 0-8 8v10z" fill="#efefdf" />
-      <path d="M27.9 10.9L14.8 28.3h10.2l-1.5 11.6 13.1-17.4H26.4l1.5-11.6z" fill="#0a2912" />
+      <path d="M14 4h28a10 10 0 0 1 10 10v20L34 52H14A10 10 0 0 1 4 42V14A10 10 0 0 1 14 4z" fill="#0f9d6b" />
+      <path d="M52 34H42a8 8 0 0 0-8 8v10z" fill="#c9f0dc" />
+      <path d="M27.9 10.9L14.8 28.3h10.2l-1.5 11.6 13.1-17.4H26.4l1.5-11.6z" fill="#ffffff" />
     </svg>
   )
 }

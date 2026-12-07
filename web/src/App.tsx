@@ -100,7 +100,7 @@ export default function App() {
   const activeName = activePack(state)?.name
   useEffect(() => {
     const screen = state.route === 'stickers' ? 'All stickers' : state.route === 'pack' ? activeName : null
-    document.title = screen ? `${screen} — StickerForge` : 'StickerForge — Die-Cut Video Stickers'
+    document.title = screen ? `${screen} — StickerForge` : 'StickerForge — Video Stickers for WhatsApp'
   }, [state.route, activeName])
 
   useEffect(() => {
@@ -422,7 +422,7 @@ export default function App() {
       <header className="header">
         <div className="brand" onClick={() => dispatch({ type: 'closePack' })} style={{ cursor: 'pointer' }}>
           <Logo />
-          <div><h1>Sticker<em>Forge</em></h1><p>video → die-cut stickers</p></div>
+          <div><h1>Sticker<em>Forge</em></h1><p>video stickers for WhatsApp</p></div>
         </div>
         {authRequired && (
           <button className="btn btn-ghost btn-sm" type="button" onClick={() => void signOutUser()}>Sign out</button>
