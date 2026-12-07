@@ -16,7 +16,7 @@ import { planSeams, seamFps } from './seams.js'
 import { initDb, loadFiles, loadJobs, saveFile, saveJob, removeFile as dbRemoveFile,
   createPack, getPack, listPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
   setPackPublisher, setPackTray, setBuiltSig,
-  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceOwner } from './db.js'
+  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceLinkedAt, unlinkDevice, deviceOwner } from './db.js'
 import { stickerView, normaliseEmojis, dedupeMembership, packSignature, sourceSharedBy } from './sticker.js'
 import { zipStore } from './zip.js'
 import { publish, subscribe, type JobEvent } from './jobfeed.js'
@@ -377,6 +377,18 @@ app.post('/api/upload', reserveUpload, upload.single('file'), ah(async (req, res
 // Link a phone: its app gets an upload-only token through the deep link the QR carries.
 app.post('/api/link', (req, res) => {
   res.json({ link: `stickerforge://link/${linkDevice(req.userId)}` })
+})
+
+// Whether a phone is linked. Making a link retires the previous one, so the web asks
+// first instead of minting a token every time its drawer opens.
+app.get('/api/link', (req, res) => {
+  const since = deviceLinkedAt(req.userId)
+  res.json({ linked: since != null, ...(since != null ? { since } : {}) })
+})
+
+app.delete('/api/link', (req, res) => {
+  unlinkDevice(req.userId)
+  res.json({ ok: true })
 })
 
 app.get('/api/files', (req, res) => {

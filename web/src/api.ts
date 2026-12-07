@@ -165,6 +165,9 @@ export const updatePack = (code: string, patch: { publisher?: string; trayJobId?
 
 /** Deep link for the QR a phone scans to link itself for uploads. */
 export const linkPhone = (): Promise<{ link: string }> => packJson('/api/link', 'POST')
+/** Whether a phone is linked already — making a new link unlinks it. */
+export const linkStatus = (): Promise<{ linked: boolean; since?: number }> => packJson('/api/link', 'GET')
+export const unlinkPhone = (): Promise<void> => packJson('/api/link', 'DELETE')
 
 // Plain links (an <a download> cannot send headers), so the token rides in the query.
 export const stickerDownloadUrl = (jobId: string): string => {

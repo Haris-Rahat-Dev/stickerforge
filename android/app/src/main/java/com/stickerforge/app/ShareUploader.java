@@ -57,11 +57,27 @@ final class ShareUploader {
             }
             int code = conn.getResponseCode();
             if (code == 401) throw new NotLinked();
-            if (code / 100 != 2) throw new IOException("HTTP " + code);
+            if (code / 100 != 2) throw new IOException(name + " — " + reason(conn, code));
             return name;
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** The host's own explanation ({"error": "…"}) when it sent one, else the status code. */
+    private static String reason(HttpURLConnection conn, int code) {
+        try (InputStream err = conn.getErrorStream()) {
+            if (err != null) {
+                java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; body.size() < 16 * 1024 && (n = err.read(buf)) != -1; ) body.write(buf, 0, n);
+                String message = new org.json.JSONObject(body.toString("UTF-8")).optString("error", "");
+                if (!message.isEmpty()) return message;
+            }
+        } catch (IOException | org.json.JSONException ignored) {
+            // not JSON, or the connection dropped: the status code will do
+        }
+        return "the server answered " + code;
     }
 
     private static String displayName(ContentResolver resolver, Uri uri) {

@@ -523,7 +523,10 @@ public class MainActivity extends AppCompatActivity
                 }
             }
             final int done = sent;
-            final String error = failure;
+            // Some went through before one failed: say so, or they look lost.
+            final String error = failure != null && done > 0
+                    ? getString(R.string.share_partial, done, uris.size(), failure)
+                    : failure;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (error == null) showShareStatus(R.drawable.ic_check, R.color.sf_green, getString(R.string.share_done, done));

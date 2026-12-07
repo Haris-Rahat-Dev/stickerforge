@@ -76,6 +76,37 @@ export default function App() {
     void listFiles().then(files => dispatch({ type: 'setFiles', files })).catch(() => {})
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Clips shared from a linked phone arrive on the server with nothing to announce them:
+  // look for new uploads while a pack is open, and whenever the page comes back into view.
+  const knownFiles = useRef<Set<string> | null>(null)
+  knownFiles.current = state.files ? new Set(state.files.map(f => f.id)) : null
+  // An upload from this page is on the server a moment before it is in the list here.
+  const uploadingNow = useRef(false)
+  uploadingNow.current = state.uploading.length > 0
+  const packOpen = state.route === 'pack' ? state.activeCode : null
+  useEffect(() => {
+    if (!packOpen) return
+    const check = async (): Promise<void> => {
+      if (document.visibilityState !== 'visible' || !knownFiles.current || uploadingNow.current) return
+      const files = await listFiles().catch(() => null)
+      const known = knownFiles.current
+      if (!files || !known || uploadingNow.current) return
+      const fresh = files.filter(f => !known.has(f.id)).length
+      if (!fresh) return
+      await hydrateShelf(packOpen)
+      toast(fresh === 1 ? 'A new clip arrived in Staging' : `${fresh} new clips arrived in Staging`)
+    }
+    const timer = setInterval(() => void check(), 10_000)
+    const onVisible = (): void => void check()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [packOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // The address bar follows the screen: a new history entry per navigation, so the
   // browser's back button and reload behave like on any other site.
   useEffect(() => {

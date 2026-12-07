@@ -255,6 +255,16 @@ export function linkDevice(owner: string): string {
   return token
 }
 
+/** When this account's phone was linked, or null when none is. */
+export function deviceLinkedAt(owner: string): number | null {
+  const row = db!.prepare('SELECT created FROM device_links WHERE owner = ?').get(owner) as { created: number } | undefined
+  return row?.created ?? null
+}
+
+export function unlinkDevice(owner: string): void {
+  db!.prepare('DELETE FROM device_links WHERE owner = ?').run(owner)
+}
+
 export function deviceOwner(token: string): string | null {
   const row = db!.prepare('SELECT owner FROM device_links WHERE hash = ?').get(hashToken(token)) as { owner: string } | undefined
   return row?.owner ?? null

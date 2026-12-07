@@ -1086,6 +1086,8 @@ select {
 /* The caption bitmap is the sticker's own 512 canvas: lay it exactly over the output box. */
 .caption-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; }
 .cropbox .caption-overlay { inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); }
+.link-status { max-width: 46ch; line-height: 1.55; }
+.link-status .empty-actions { justify-content: flex-start; margin-top: 16px; }
 .link-drawer h2 { font-family: var(--font-display); font-weight: 600; font-size: 28px; margin: 0 40px 18px 0; }
 
 /* ── dialogs, toasts, crash screen (ui.tsx) ─────────────── */
