@@ -10,6 +10,7 @@ import Timeline, { clock, sourceTimeAt } from './Timeline.jsx'
 import StickerPreview from './StickerPreview.jsx'
 import { SpecTable } from './StickerSpec.jsx'
 import { toastError } from '../ui.jsx'
+import { Icon } from '../icons.jsx'
 
 function squareInside(r: CropRect): CropRect {
   const s = Math.min(r.w, r.h)
@@ -570,7 +571,7 @@ export default function Editor({
   return (
     <div className="editor-screen">
       <div className="editor-topbar">
-        <button className="btn btn-ghost btn-sm" onClick={onClose}>← Back</button>
+        <button className="btn btn-ghost btn-sm" onClick={onClose}><Icon name="back" /> Back</button>
         <div className="editor-title">
           <h2 title={file.originalName}>{file.originalName}</h2>
           <span className="meta-line">
@@ -660,10 +661,10 @@ export default function Editor({
               ) : (
                 <>
                   <button className="btn btn-ghost btn-sm tl-play" onClick={togglePlay} title={playing ? 'Pause (space)' : 'Play (space)'}>
-                    {playing ? '⏸' : '▶'}
+                    <Icon name={playing ? 'pause' : 'play'} />
                   </button>
-                  <button className="btn btn-ghost btn-sm tl-step" onClick={() => stepFrame(-1)} title="Previous frame (←)">‹</button>
-                  <button className="btn btn-ghost btn-sm tl-step" onClick={() => stepFrame(1)} title="Next frame (→)">›</button>
+                  <button className="btn btn-ghost btn-sm tl-step" onClick={() => stepFrame(-1)} title="Previous frame (←)"><Icon name="chevLeft" /></button>
+                  <button className="btn btn-ghost btn-sm tl-step" onClick={() => stepFrame(1)} title="Next frame (→)"><Icon name="chevRight" /></button>
                   <span className="tl-time">{clock(currentTime, duration >= 60)} <small>/ {clock(duration, duration >= 60)}</small></span>
                 </>
               )}
@@ -671,7 +672,7 @@ export default function Editor({
                 <>
                   <button className="btn btn-ghost btn-sm" onClick={() => markAt('in')} title="Set the cut's start here (I)">[ In</button>
                   <button className="btn btn-ghost btn-sm" onClick={() => markAt('out')} title="Set the cut's end here (O)">Out ]</button>
-                  <button className="btn btn-ghost btn-sm" onClick={cutAtPlayhead} title="Split the cut here, or add a new one at the playhead (C)">✂ Cut</button>
+                  <button className="btn btn-ghost btn-sm" onClick={cutAtPlayhead} title="Split the cut here, or add a new one at the playhead (C)"><Icon name="scissors" /> Cut</button>
                 </>
               )}
               <button
@@ -679,7 +680,7 @@ export default function Editor({
                 disabled={smoothing || (!!busy && mode === 'custom')}
                 onClick={() => void smoothSeams()}
                 title="Move each cut, and the loop back to the start, to where the footage joins most smoothly. The loop only trims; cuts may lengthen the sticker a little."
-              >{smoothing ? 'Checking seams…' : '∞ Smooth seams'}</button>
+              >{smoothing ? 'Checking seams…' : <><Icon name="loop" /> Smooth seams</>}</button>
             </div>
             {mode === 'custom' ? (
               <Timeline

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { signInWithGoogle, signInWithEmail, registerWithEmail } from '../auth.js'
+import { Icon } from '../icons.jsx'
 
 export default function SignIn() {
   const [email, setEmail] = useState('')
@@ -17,7 +18,7 @@ export default function SignIn() {
   return (
     <main className="empty">
       <div className="empty-box signin-box">
-        <div className="empty-icon">⚡</div>
+        <div className="empty-icon"><Icon name="bolt" /></div>
         <h2>Sign in to <em>StickerForge</em></h2>
         <p>your packs follow you to any device</p>
 

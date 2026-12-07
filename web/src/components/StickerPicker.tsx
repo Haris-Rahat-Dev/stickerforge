@@ -2,6 +2,7 @@ import { useState } from 'react'
 import StickerPreview from './StickerPreview.jsx'
 import { matchesQuery } from '../flow.js'
 import type { StickerView } from '../types.js'
+import { Icon } from '../icons.jsx'
 
 export default function StickerPicker({
   stickers,
@@ -22,7 +23,7 @@ export default function StickerPicker({
   return (
     <div className="drawer-scrim" onClick={onClose}>
       <aside className="drawer" onClick={e => e.stopPropagation()}>
-        <button className="icon-btn drawer-close" onClick={onClose} title="Close">✕</button>
+        <button className="icon-btn drawer-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="x" /></button>
         <h2>Add an existing <em>sticker</em></h2>
         <input className="search" placeholder="search…" value={q} onChange={e => setQ(e.target.value)} />
         {!loading && available.length === 0 && <p className="meta-line">nothing else to add</p>}

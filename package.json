@@ -26,6 +26,9 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource/anton": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "@types/express": "^4.17.21",
     "@types/multer": "^1.4.12",
     "@types/node": "^22.10.5",

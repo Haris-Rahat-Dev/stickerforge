@@ -28,6 +28,7 @@ import StickerPicker from './components/StickerPicker.jsx'
 import LinkPhone from './components/LinkPhone.jsx'
 import { authRequired, signOutUser } from './auth.js'
 import { ask, askText, toast, toastError } from './ui.jsx'
+import { Icon, Logo } from './icons.jsx'
 
 export default function App() {
   // Start on the screen the URL names, so a reload or a pasted link lands where it was.
@@ -420,7 +421,7 @@ export default function App() {
     >
       <header className="header">
         <div className="brand" onClick={() => dispatch({ type: 'closePack' })} style={{ cursor: 'pointer' }}>
-          <span className="logo">⚡</span>
+          <Logo />
           <div><h1>Sticker<em>Forge</em></h1><p>video → die-cut stickers</p></div>
         </div>
         {authRequired && (
@@ -494,7 +495,7 @@ export default function App() {
         <main className="empty">
           <div className="empty-box">
             <h2>Pack not found</h2>
-            <button className="btn btn-primary" onClick={() => dispatch({ type: 'closePack' })}>← Back to packs</button>
+            <button className="btn btn-primary" onClick={() => dispatch({ type: 'closePack' })}><Icon name="back" /> Back to packs</button>
           </div>
         </main>
       )}
@@ -522,7 +523,7 @@ export default function App() {
 
       {linkOpen && <LinkPhone onClose={() => setLinkOpen(false)} />}
 
-      {dragOver && <div className="drop-overlay"><div>⬇ Drop media to import</div></div>}
+      {dragOver && <div className="drop-overlay"><div><Icon name="download" /> Drop media to import</div></div>}
       <input
         ref={inputRef}
         type="file"

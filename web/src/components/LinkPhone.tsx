@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { linkPhone } from '../api.js'
+import { Icon } from '../icons.jsx'
 
 /**
  * Pair the Android app with this account, so clips shared from the phone's gallery land
@@ -22,8 +23,8 @@ export default function LinkPhone({ onClose }: { onClose: () => void }) {
   return (
     <div className="drawer-scrim" onClick={onClose}>
       <aside className="drawer link-drawer" onClick={e => e.stopPropagation()}>
-        <button className="icon-btn drawer-close" onClick={onClose} title="Close">✕</button>
-        <h2>📱 Link your phone</h2>
+        <button className="icon-btn drawer-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="x" /></button>
+        <h2><Icon name="phone" /> Link your phone</h2>
         <div className="install-cols">
           <div className="qr-col">
             {qr ? <img className="qr" src={qr} alt="Scan with your phone camera" /> : <div className="qr placeholder" />}

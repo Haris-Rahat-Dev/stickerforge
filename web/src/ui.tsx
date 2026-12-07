@@ -1,4 +1,5 @@
 import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Icon } from './icons.jsx'
 
 /**
  * In-app dialogs and toasts, callable from anywhere like the browser's own
@@ -146,9 +147,9 @@ export function UiHost() {
       <div className="toasts" role="status" aria-live="polite">
         {shown.map(t => (
           <div key={t.id} className={`toast toast-${t.kind}`}>
-            <span className="toast-mark" aria-hidden="true">{t.kind === 'ok' ? '✓' : '✗'}</span>
+            <span className="toast-mark" aria-hidden="true"><Icon name={t.kind === 'ok' ? 'check' : 'x'} /></span>
             <span className="toast-text">{t.text}</span>
-            <button className="icon-btn" type="button" aria-label="Dismiss" onClick={() => dismissToast(t.id)}>✕</button>
+            <button className="icon-btn" type="button" aria-label="Dismiss" onClick={() => dismissToast(t.id)}><Icon name="x" /></button>
           </div>
         ))}
       </div>
@@ -177,7 +178,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
           <p className="crash-note">Something broke while drawing this screen. Your packs and stickers are safe on the server.</p>
           <pre className="crash-detail">{this.state.error.message}</pre>
           {/* No router: a reload is the way back to the packs screen. */}
-          <button className="btn btn-primary" type="button" onClick={() => window.location.reload()}>← Back to packs</button>
+          <button className="btn btn-primary" type="button" onClick={() => window.location.reload()}><Icon name="back" /> Back to packs</button>
         </div>
       </main>
     )

@@ -5,6 +5,7 @@ import EmojiPicker from './EmojiPicker.jsx'
 import { useReorderFlip } from '../flip.js'
 import { stickerDownloadUrl } from '../api.js'
 import type { StickerView } from '../types.js'
+import { Icon } from '../icons.jsx'
 
 const MIN = 3
 const MAX = 30
@@ -54,13 +55,13 @@ export default function StickerSheet({ stickers, onReorder, onFineTune, onReplac
       {empty && (
         <div className="empty-state sheet-empty">
           <div className="empty-box">
-            <div className="empty-icon">✂️</div>
+            <div className="empty-icon"><Icon name="scissors" /></div>
             <h2>Nothing on the sheet</h2>
             <p>the pack is built from what lands here · drop media anywhere in this window</p>
             {onAddMedia && (
               <div className="empty-actions">
-                <button className="btn btn-primary" onClick={onAddMedia}>＋ Add media</button>
-                {onAddExisting && <button className="btn btn-ghost" onClick={onAddExisting}>⧉ Add existing</button>}
+                <button className="btn btn-primary" onClick={onAddMedia}><Icon name="plus" /> Add media</button>
+                {onAddExisting && <button className="btn btn-ghost" onClick={onAddExisting}><Icon name="copy" /> Add existing</button>}
               </div>
             )}
           </div>
@@ -87,8 +88,8 @@ export default function StickerSheet({ stickers, onReorder, onFineTune, onReplac
                 title="Emojis WhatsApp searches this sticker by — tap to change"
                 onClick={() => setEmojiFor(emojiFor === s.jobId ? null : s.jobId)}
               >{s.emojis.join('')}</button>
-              {s.jobId === tray && <span className="tray-chip" title="The pack's icon in WhatsApp">★ tray</span>}
-              {!s.editable && <span className="status-chip locked" title="Source deleted at build">🔒</span>}
+              {s.jobId === tray && <span className="tray-chip" title="The pack's icon in WhatsApp"><Icon name="star" /> tray</span>}
+              {!s.editable && <span className="status-chip locked" title="Source deleted at build"><Icon name="lock" label="Locked" /></span>}
             </div>
             <div className="card-body">
               <div className="card-name" title={s.name}>{s.name}</div>
@@ -103,9 +104,9 @@ export default function StickerSheet({ stickers, onReorder, onFineTune, onReplac
                   : <button className="btn btn-ghost btn-sm" onClick={() => onReplace(s)}>Replace</button>}
                 <button className="btn btn-ghost btn-sm" onClick={() => onRemove(s)}>Remove</button>
                 {onSetTray && s.jobId !== tray && (
-                  <button className="btn btn-ghost btn-sm" onClick={() => onSetTray(s.jobId)} title="Use this sticker as the pack's icon">★ Tray</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => onSetTray(s.jobId)} title="Use this sticker as the pack's icon"><Icon name="star" /> Tray</button>
                 )}
-                <a className="btn btn-ghost btn-sm" href={stickerDownloadUrl(s.jobId)} download title="Download this sticker (.webp)">⬇</a>
+                <a className="btn btn-ghost btn-sm" href={stickerDownloadUrl(s.jobId)} download title="Download this sticker (.webp)" aria-label="Download this sticker"><Icon name="download" /></a>
               </div>
             </div>
           </div>

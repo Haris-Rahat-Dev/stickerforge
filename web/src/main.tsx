@@ -4,6 +4,12 @@ import App from './App.jsx'
 import SignIn from './components/SignIn.jsx'
 import { authRequired, onAuth, type AuthUser } from './auth.js'
 import { ErrorBoundary, UiHost } from './ui.jsx'
+// Fonts ship with the app: no request leaves the host, and it works with no internet.
+import '@fontsource/anton/400.css'
+import '@fontsource-variable/archivo/wght.css'
+import '@fontsource/ibm-plex-mono/400.css'
+import '@fontsource/ibm-plex-mono/500.css'
+import '@fontsource/ibm-plex-mono/600.css'
 import './styles.css'
 
 function Root() {

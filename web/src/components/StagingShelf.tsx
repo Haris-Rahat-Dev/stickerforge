@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { videoUrl } from '../api.js'
 import type { FileRecord, UploadProgress } from '../types.js'
+import { Icon } from '../icons.jsx'
 
 const QUALITY: Record<string, string> = { good: '✓ Great', ok: '~ Usable', warn: '! Rough' }
 
@@ -46,7 +47,7 @@ export default function StagingShelf({ staged, uploading, encoding, errors, onEd
             disabled={batching}
             onClick={onAddAll}
             title="Encode each clip with the Short preset and add it to the pack — open any one to tweak it instead"
-          >{batching ? 'Adding…' : `⚡ Add all as Short (${staged.length})`}</button>
+          >{batching ? 'Adding…' : <><Icon name="bolt" /> Add all as Short ({staged.length})</>}</button>
         )}
       </div>
       <div className="shelf-rail">
@@ -109,7 +110,7 @@ function ShelfCard({ file, progress, error, onEdit, onDiscard }: {
           aria-expanded={why}
           title="Why?"
           onClick={e => { e.stopPropagation(); setWhy(!why) }}
-        >{QUALITY[file.quality.level]} ⓘ</button>
+        >{QUALITY[file.quality.level]} <Icon name="info" /></button>
         {progress != null && (
           <div className="thumb-progress">
             <div className="progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
@@ -118,9 +119,10 @@ function ShelfCard({ file, progress, error, onEdit, onDiscard }: {
         <button
           className="icon-btn remove"
           title="Discard this upload"
+          aria-label="Discard this upload"
           onClick={e => { e.stopPropagation(); onDiscard() }}
         >
-          ✕
+          <Icon name="x" />
         </button>
       </div>
       <div className="shelf-name" title={file.originalName}>{file.originalName}</div>

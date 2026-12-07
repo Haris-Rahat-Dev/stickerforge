@@ -1,4 +1,5 @@
 import type { PackSummary } from '../api.js'
+import { Icon } from '../icons.jsx'
 
 export default function PacksHome({
   packs,
@@ -46,10 +47,10 @@ export default function PacksHome({
     return (
       <main className="empty" onClick={onNew}>
         <div className="empty-box">
-          <div className="empty-icon">📦</div>
+          <div className="empty-icon"><Icon name="box" /></div>
           <h2>No packs <em>yet</em></h2>
           <p>a pack is 3–30 stickers, ready for WhatsApp</p>
-          <div className="empty-steps"><span>＋ Start your first pack</span></div>
+          <div className="empty-steps"><span><Icon name="plus" /> Start your first pack</span></div>
         </div>
       </main>
     )
@@ -58,12 +59,12 @@ export default function PacksHome({
   return (
     <main className="content">
       <div className="toolbar">
-        <button className="btn btn-primary" onClick={onNew}>＋ New pack</button>
+        <button className="btn btn-primary" onClick={onNew}><Icon name="plus" /> New pack</button>
         {onOpenStickers && (
           <button className="btn btn-ghost" onClick={onOpenStickers}>All stickers</button>
         )}
         {onLinkPhone && (
-          <button className="btn btn-ghost" onClick={onLinkPhone} title="Share clips from your phone's gallery straight into StickerForge">📱 Link phone</button>
+          <button className="btn btn-ghost" onClick={onLinkPhone} title="Share clips from your phone's gallery straight into StickerForge"><Icon name="phone" /> Link phone</button>
         )}
         <span className="switch-label">{packs.length} pack{packs.length === 1 ? '' : 's'}</span>
       </div>
@@ -76,12 +77,12 @@ export default function PacksHome({
                 ? <img className="thumb-cover fade-img" src={`/api/pack/${p.code}/file/tray.png`} alt="" decoding="async"
                     onLoad={e => e.currentTarget.classList.add('is-ready')}
                     onError={e => { e.currentTarget.classList.add('is-ready'); e.currentTarget.style.visibility = 'hidden' }} />
-                : <div className="pack-tray-empty">📦</div>}
+                : <div className="pack-tray-empty"><Icon name="box" /></div>}
               <span
                 className={`status-chip ${p.stale ? 'encoding' : p.built ? 'inpack' : 'review'}`}
                 title={p.stale ? 'Changed since the last build — rebuild so the phone gets it' : undefined}
               >
-                {p.stale ? '↻ Rebuild' : p.built ? '✓ Built' : 'Draft'}
+                {p.stale ? 'Rebuild' : p.built ? '✓ Built' : 'Draft'}
               </span>
             </div>
             <div className="card-body">

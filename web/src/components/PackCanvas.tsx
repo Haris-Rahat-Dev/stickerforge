@@ -2,6 +2,7 @@ import StagingShelf from './StagingShelf.jsx'
 import StickerSheet from './StickerSheet.jsx'
 import { packDownloadUrl, type PackSummary } from '../api.js'
 import type { FileRecord, StickerView, UploadProgress } from '../types.js'
+import { Icon } from '../icons.jsx'
 
 export default function PackCanvas(props: {
   pack: PackSummary
@@ -46,7 +47,7 @@ export default function PackCanvas(props: {
   return (
     <>
       <div className="toolbar canvas-bar">
-        <button className="btn btn-ghost btn-sm" onClick={props.onBack}>← Packs</button>
+        <button className="btn btn-ghost btn-sm" onClick={props.onBack}><Icon name="back" /> Packs</button>
         <button className="pack-title" onClick={props.onRename} title="Rename">{pack.name}</button>
         <span
           className={`status-chip ${pack.stale ? 'encoding' : pack.built ? 'inpack' : 'review'}`}
@@ -59,8 +60,8 @@ export default function PackCanvas(props: {
             by {pack.publisher}
           </button>
         )}
-        <button className="btn btn-ghost" onClick={props.onAddMedia}>＋ Add media</button>
-        <button className="btn btn-ghost" onClick={props.onAddExisting}>⧉ Add existing</button>
+        <button className="btn btn-ghost" onClick={props.onAddMedia}><Icon name="plus" /> Add media</button>
+        <button className="btn btn-ghost" onClick={props.onAddExisting}><Icon name="copy" /> Add existing</button>
       </div>
 
       <StagingShelf
@@ -106,10 +107,10 @@ export default function PackCanvas(props: {
           <button className="btn btn-ghost btn-sm" type="button" style={{ marginLeft: 8 }} onClick={() => props.onShowInstall?.()}>Show install</button>
         )}
         {pack.built && (
-          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code)} download title="The built pack as a .zip — for iOS (Sticker.ly) or keeping">⬇ .zip</a>
+          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code)} download title="The built pack as a .zip — for iOS (Sticker.ly) or keeping"><Icon name="download" /> .zip</a>
         )}
         <button className="btn btn-primary" disabled={!!reason || building} onClick={props.onBuild}>
-          {building ? 'Building…' : pack.stale ? '↻ Rebuild to update phone' : pack.built ? '↻ Rebuild pack' : '⚡ Build pack'}
+          {building ? 'Building…' : <><Icon name={pack.stale || pack.built ? 'refresh' : 'bolt'} /> {pack.stale ? 'Rebuild to update phone' : pack.built ? 'Rebuild pack' : 'Build pack'}</>}
         </button>
       </div>
     </>

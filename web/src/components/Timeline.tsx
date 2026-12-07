@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { keptSeconds, normalizeSpans, type Span } from '../spans.js'
+import { Icon } from '../icons.jsx'
 
 const MIN_SPAN = 0.3
 const DRAG_PX = 4
@@ -334,7 +335,7 @@ export default function Timeline({
                     title="Remove this cut"
                     onPointerDown={e => { e.stopPropagation(); e.preventDefault() }}
                     onClick={e => { e.stopPropagation(); removeSpan(i) }}
-                  >✕</button>
+                  ><Icon name="x" /></button>
                 )}
               </div>
             ))}
@@ -350,7 +351,7 @@ export default function Timeline({
               aria-label={sm.title}
               onPointerDown={e => { e.stopPropagation(); e.preventDefault() }}
               onClick={e => { e.stopPropagation(); sm.onClick?.() }}
-            >{sm.kind === 'loop' ? '↺' : ''}</button>
+            >{sm.kind === 'loop' ? <Icon name="refresh" /> : ''}</button>
           ))}
 
           <div className="tl-playhead" style={{ left: pct(currentTime) }}>

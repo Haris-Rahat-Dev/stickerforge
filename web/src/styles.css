@@ -21,7 +21,7 @@
   --shadow-sm: 3px 3px 0 rgba(0, 0, 0, 0.85);
   --font-display: 'Anton', 'Arial Narrow', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
-  --font-body: 'Archivo', system-ui, sans-serif;
+  --font-body: 'Archivo Variable', 'Archivo', system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -64,9 +64,9 @@ body::after {
 }
 .brand { display: flex; align-items: center; gap: 14px; }
 .logo {
-  width: 46px; height: 46px; display: grid; place-items: center;
-  font-size: 24px; background: var(--green); color: var(--green-ink);
-  border-radius: 10px; box-shadow: var(--shadow-sm);
+  width: 46px; height: 46px; flex: none; display: block;
+  /* The stamp shadow follows the sticker's cut outline, peeled corner included. */
+  filter: drop-shadow(3px 3px 0 rgba(0, 0, 0, 0.85));
   transform: rotate(-3deg);
 }
 .brand h1 {
@@ -157,7 +157,10 @@ body::after {
   box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.85);
 }
 .thumb { position: relative; aspect-ratio: 1; background: #000; }
-.thumb video, .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* Out of flow: a portrait clip's own height otherwise beat aspect-ratio and made its
+   card tower over the square ones beside it. */
+.thumb { overflow: hidden; }
+.thumb video, .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .thumb .chip { position: absolute; left: 10px; top: 10px; z-index: 2; }
 .card-body { padding: 12px 14px 14px; }
 .card-name {
@@ -784,7 +787,7 @@ select {
   font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em;
   text-transform: uppercase; color: var(--muted); margin-bottom: 10px;
 }
-.shelf-rail { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 14px; }
+.shelf-rail { display: flex; align-items: flex-start; gap: 14px; overflow-x: auto; padding-bottom: 14px; }
 .shelf-card { flex: 0 0 168px; display: flex; flex-direction: column; gap: 8px; }
 .shelf-name {
   font-family: var(--font-mono); font-size: 11px; color: var(--muted);
@@ -1210,4 +1213,31 @@ select {
   .sf-dialog-box { padding: 22px 18px 18px; }
   .sf-dialog-actions .btn { flex: 1; min-height: 44px; }
   .crash-box { padding: 40px 22px; }
+}
+
+/* ── icons (icons.tsx): sized and coloured by the text they sit in ── */
+.icon { width: 1em; height: 1em; flex: none; vertical-align: -0.14em; overflow: visible; }
+.btn .icon, .chip .icon, .tray-chip .icon { width: 1.05em; height: 1.05em; }
+.empty-icon .icon { color: var(--green); }
+.pack-tray-empty .icon { color: var(--line-hot); }
+.icon-btn .icon { display: block; }
+
+/* ── phone editor: the preview stays in view while the timeline and settings scroll ── */
+@media (max-width: 680px) {
+  .editor-topbar { padding: 10px 14px; gap: 10px; }
+  .editor-topbar .btn { white-space: nowrap; }
+  .editor-topbar-actions .btn-primary { padding: 10px 16px; }
+  .editor-title .meta-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .editor-body { padding: 0 14px 24px; gap: 14px; }
+  .editor-stage-row {
+    position: sticky; top: 0; z-index: 9;
+    margin: 0 -14px; padding: 10px 14px;
+    background: var(--bg); border-bottom: 1px solid var(--line);
+  }
+  /* A third of the screen: big enough to judge the loop, small enough to leave the
+     timeline under it on screen without scrolling. */
+  .editor-stage-row .stage-outer,
+  .editor-stage-row .view-toggle { width: min(100%, 34vh); }
+  .editor-stage-row .stage-tools { width: 100%; }
+  .editor-timeline-row { padding: 12px 12px 10px; }
 }
