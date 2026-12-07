@@ -45,8 +45,13 @@ export function resolveAuthMode(): AuthMode {
     return 'e2e'
   }
   const saPath = process.env.FIREBASE_SERVICE_ACCOUNT
-  if (saPath && fs.existsSync(saPath)) return 'firebase'
-  return 'cookie'
+  if (!saPath) return 'cookie'
+  // Set but unreadable is a typo, not a choice: falling back to cookies here would
+  // quietly switch sign-in off on a box that was meant to have it.
+  if (!fs.existsSync(saPath)) {
+    throw new Error(`FIREBASE_SERVICE_ACCOUNT is set but no file exists at ${saPath} — fix the path, or unset it to run without sign-in`)
+  }
+  return 'firebase'
 }
 
 function cookieUid(req: Request, res: Response): string {

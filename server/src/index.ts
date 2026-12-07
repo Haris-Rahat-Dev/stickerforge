@@ -17,7 +17,7 @@ import { initDb, loadFiles, loadJobs, saveFile, saveJob, removeFile as dbRemoveF
   createPack, getPack, listPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
   setPackPublisher, setPackTray, setBuiltSig,
   countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceOwner } from './db.js'
-import { stickerView, normaliseEmojis, dedupeMembership, packSignature } from './sticker.js'
+import { stickerView, normaliseEmojis, dedupeMembership, packSignature, sourceSharedBy } from './sticker.js'
 import { zipStore } from './zip.js'
 import { publish, subscribe, type JobEvent } from './jobfeed.js'
 import { createAuthMiddleware } from './auth.js'
@@ -160,8 +160,15 @@ for (const rec of loadFiles()) {
 // first restart after a build deleted its sources.
 const missingJobs: string[] = []
 for (const job of loadJobs()) {
-  if (fs.existsSync(job.outputPath)) jobs.set(job.id, job)
-  else missingJobs.push(job.outputPath)
+  if (!fs.existsSync(job.outputPath)) { missingJobs.push(job.outputPath); continue }
+  // Only finished jobs are meant to be stored; one that slipped in mid-encode has no
+  // process behind it any more and would otherwise read as running forever.
+  if (job.status !== 'done') { dbRemoveJob(job.id); continue }
+  // Stickers made before names were stored on the job: keep the name while its source
+  // is still here to read it from.
+  const source = files.get(job.fileId)
+  if (!job.name && source) { job.name = source.originalName; saveJob(job) }
+  jobs.set(job.id, job)
 }
 // Drafts the user never took into a pack (tab closed mid-review). A day's grace so a
 // restart doesn't yank one someone is looking at right now.
@@ -500,6 +507,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
     owner: rec.owner,
     kind: rec.kind,
     fileId: rec.id,
+    name: rec.originalName,
     status: 'running',
     progress: 0,
     stage: 'analyzing',
@@ -954,8 +962,10 @@ app.delete('/api/packs/:code', (req, res) => {
   const pack = ownedPack(req, req.params.code)
   if (!pack) { res.status(404).json({ error: 'Pack not found' }); return }
   const members = [...pack.jobIds]
-  deletePack(pack.code)
+  // Files first: a crash in between then leaves an unbuilt pack row, not a deleted pack
+  // whose stickers the public route would still serve by code.
   fs.rmSync(path.join(PACKS, pack.code), { force: true, recursive: true })
+  deletePack(pack.code)
   for (const jobId of members) if (countPacksWithJob(jobId) === 0) discardSticker(jobId)
   res.json({ ok: true })
 })
@@ -965,7 +975,10 @@ app.delete('/api/sticker/:jobId', (req, res) => {
   if (!job) { res.status(404).json({ error: 'Not found' }); return }
   removeJobFromAllPacks(job.id)
   const src = files.get(job.fileId)
-  if (src) { fs.rmSync(src.path, { force: true }); files.delete(src.id); dbRemoveFile(src.id) }
+  // Another trim of the same clip still needs it to stay editable.
+  if (src && !sourceSharedBy(jobs.values(), src.id, [job.id])) {
+    fs.rmSync(src.path, { force: true }); files.delete(src.id); dbRemoveFile(src.id)
+  }
   discardSticker(job.id)
   res.json({ ok: true })
 })
@@ -973,6 +986,8 @@ app.delete('/api/sticker/:jobId', (req, res) => {
 app.patch('/api/sticker/:jobId', (req, res) => {
   const job = ownedJob(req, req.params.jobId)
   if (!job) { res.status(404).json({ error: 'Not found' }); return }
+  // saveJob below would persist a half-finished encode.
+  if (job.status !== 'done') { res.status(409).json({ error: 'This sticker is still encoding' }); return }
   job.emojis = normaliseEmojis(req.body?.emojis)
   jobs.set(job.id, job)
   saveJob(job)
@@ -1053,6 +1068,9 @@ app.post('/api/packs/:code/build', ah(async (req, res) => {
       const job = jobs.get(jobId)
       const src = job && files.get(job.fileId)
       if (!src) continue
+      // A sticker outside this build cut from the same clip keeps the clip (and with it
+      // stays editable); the source goes when the last one using it is built or deleted.
+      if (sourceSharedBy(jobs.values(), src.id, built.included)) continue
       fs.rmSync(src.path, { force: true })
       files.delete(src.id)
       dbRemoveFile(src.id)

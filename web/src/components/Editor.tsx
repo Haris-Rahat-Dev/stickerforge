@@ -9,6 +9,7 @@ import { keptSeconds, normalizeSpans, splitAt, type Span } from '../spans.js'
 import Timeline, { clock, sourceTimeAt } from './Timeline.jsx'
 import StickerPreview from './StickerPreview.jsx'
 import { SpecTable } from './StickerSpec.jsx'
+import { toastError } from '../ui.jsx'
 
 function squareInside(r: CropRect): CropRect {
   const s = Math.min(r.w, r.h)
@@ -46,7 +47,7 @@ export default function Editor({
   file: FileRecord
   replaceAt?: number
   onClose: () => void
-  onAddedToPack?: (jobId: string, sizeBytes?: number, replaceAt?: number, emojis?: string[]) => void
+  onAddedToPack?: (jobId: string, sizeBytes?: number, replaceAt?: number, emojis?: string[]) => void | Promise<void>
 }) {
   const meta = file.meta
   const duration = Math.max(meta.duration, 0.5)
@@ -108,6 +109,7 @@ export default function Editor({
   // The uncommitted draft on the server, so it can be discarded when replaced or abandoned.
   const draftRef = useRef<string | null>(null)
   const committedRef = useRef(false)
+  const [committing, setCommitting] = useState(false)
   const draftKey = `sf-draft:${file.id}`
 
   const presetFps = (m: EditorMode): number => (m === 'long' ? Math.min(LONG_FPS, sourceFps) : sourceFps)
@@ -171,6 +173,9 @@ export default function Editor({
   const stopEncode = (): void => {
     runRef.current++
     dropDraft()
+    // The draft is gone from the server too. Left in state, a preset stopped while still
+    // sizing kept showing the old sticker with "Add to pack" pointing at a deleted job.
+    setDraft(null)
     setBusy(null)
   }
 
@@ -246,12 +251,26 @@ export default function Editor({
     }
   }
 
-  const addToPack = (): void => {
-    if (!draft || !fresh) return
+  const addToPack = async (): Promise<void> => {
+    if (!draft || !fresh || committing) return
+    // Marked committed before the call: on success the parent closes this editor while
+    // its promise is still settling, and the unmount cleanup must not discard the draft.
     committedRef.current = true
     draftRef.current = null
     sessionStorage.removeItem(draftKey)
-    onAddedToPack?.(draft.jobId, draft.sizeBytes, replaceAt, emojis)
+    setCommitting(true)
+    try {
+      await onAddedToPack?.(draft.jobId, draft.sizeBytes, replaceAt, emojis)
+    } catch (err) {
+      // Not in the pack after all: it is a reviewable draft again, so Add can be retried
+      // and closing the editor still cleans it up.
+      committedRef.current = false
+      draftRef.current = draft.jobId
+      sessionStorage.setItem(draftKey, draft.jobId)
+      toastError(err, 'Could not add the sticker to the pack')
+    } finally {
+      setCommitting(false)
+    }
   }
 
   const pickMode = (m: EditorMode): void => {
@@ -537,10 +556,10 @@ export default function Editor({
   const warnings = (note ?? live)?.warnings ?? []
 
   const primary = fresh
-    ? { label: replaceAt != null ? 'Replace in pack' : 'Add to pack', onClick: addToPack, disabled: !!busy }
+    ? { label: replaceAt != null ? 'Replace in pack' : 'Add to pack', onClick: () => void addToPack(), disabled: !!busy || committing }
     : mode === 'custom'
       ? { label: busy ? `Generating… ${Math.round(busy.progress * 100)}%` : 'Generate', onClick: () => void generate(), disabled: !!busy || (!isImage && tooLong) }
-      : { label: busy ? `Encoding… ${Math.round(busy.progress * 100)}%` : 'Add to pack', onClick: addToPack, disabled: true }
+      : { label: busy ? `Encoding… ${Math.round(busy.progress * 100)}%` : 'Add to pack', onClick: () => void addToPack(), disabled: true }
 
   const modes: Array<{ m: EditorMode; title: string; sub: string }> = [
     { m: 'short', title: 'Short', sub: `${sourceFps}fps · smoothest, as long as fits` },

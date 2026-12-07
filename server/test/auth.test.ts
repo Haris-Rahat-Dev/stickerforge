@@ -83,3 +83,17 @@ test('a linked phone token reaches the upload route and nothing else', () => {
   assert.equal(call('GET', '/files', 'good').status, 401)
   assert.equal(call('POST', '/packs/abc/build', 'good').status, 401)
 })
+
+test('resolveAuthMode: a service-account path that does not exist is an error, not cookie mode', () => {
+  const prevB = process.env.FIREBASE_E2E_BYPASS
+  const prevS = process.env.FIREBASE_SERVICE_ACCOUNT
+  delete process.env.FIREBASE_E2E_BYPASS
+  process.env.FIREBASE_SERVICE_ACCOUNT = '/nonexistent/typo-in-the-path.json'
+  try {
+    assert.throws(() => resolveAuthMode(), /FIREBASE_SERVICE_ACCOUNT is set but no file exists/)
+  } finally {
+    if (prevB !== undefined) process.env.FIREBASE_E2E_BYPASS = prevB
+    if (prevS !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT = prevS
+    else delete process.env.FIREBASE_SERVICE_ACCOUNT
+  }
+})

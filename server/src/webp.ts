@@ -396,7 +396,9 @@ export async function imageToAnimatedWebp(opts: WebpOptions): Promise<WebpResult
       const { size } = await stat(outPath)
       if (size <= WEBP_TARGET) return await verify(outPath, png, tmp)
     }
-    return await verify(outPath, png, tmp)
+    // Fail closed like the video ladder: an over-cap file must never become a sticker.
+    const { size } = await stat(outPath)
+    throw new Error(`This image is too detailed to fit WhatsApp's 500KB cap (${Math.round(size / 1024)}KB at the lowest quality) — crop in or use a simpler image`)
   } finally {
     await rm(tmp, { recursive: true, force: true })
   }

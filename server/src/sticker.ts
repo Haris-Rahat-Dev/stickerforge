@@ -56,12 +56,23 @@ export function stickerView(job: Job, source: FileRecord | undefined): StickerVi
     jobId: job.id,
     fileId: job.fileId,
     kind: job.kind,
-    name: source?.originalName ?? `sticker-${job.id.slice(0, 8)}`,
+    name: source?.originalName ?? job.name ?? `sticker-${job.id.slice(0, 8)}`,
     sizeBytes: job.webpBytes ?? job.sizeBytes,
     editable: isEditable(job, source),
     emojis: normaliseEmojis(job.emojis),
     ...(job.spec ? { spec: job.spec } : {}),
   }
+}
+
+/**
+ * Whether another sticker was cut from the same source. Two trims of one clip share an
+ * upload, so deleting it for one would lock the other (and leave a pack rebuild nothing
+ * to re-encode from if its cached WebP is ever missing).
+ */
+export const sourceSharedBy = (jobs: Iterable<Pick<Job, 'id' | 'fileId'>>, fileId: string, exceptJobIds: Iterable<string>): boolean => {
+  const except = new Set(exceptJobIds)
+  for (const j of jobs) if (j.fileId === fileId && !except.has(j.id)) return true
+  return false
 }
 
 // Membership is deduped by jobId, not fileId. The old fileId dedupe existed to heal

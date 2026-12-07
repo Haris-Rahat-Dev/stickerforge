@@ -61,7 +61,6 @@ public class StickerContentProvider extends ContentProvider {
     private static final int STICKERS_CODE = 3;
     static final String STICKERS_ASSET = "stickers_asset";
     private static final int STICKERS_ASSET_CODE = 4;
-    private static final int STICKER_PACK_TRAY_ICON_CODE = 5;
 
     @Override
     public boolean onCreate() {
@@ -73,7 +72,6 @@ public class StickerContentProvider extends ContentProvider {
         MATCHER.addURI(authority, METADATA + "/*", METADATA_CODE_FOR_SINGLE_PACK);
         MATCHER.addURI(authority, STICKERS + "/*", STICKERS_CODE);
         MATCHER.addURI(authority, STICKERS_ASSET + "/*/*", STICKERS_ASSET_CODE);
-        MATCHER.addURI(authority, STICKERS_ASSET + "/*/*", STICKER_PACK_TRAY_ICON_CODE);
         return true;
     }
 

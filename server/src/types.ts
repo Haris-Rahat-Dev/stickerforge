@@ -119,6 +119,11 @@ export interface Job {
   owner: string
   kind: MediaKind
   fileId: string
+  /**
+   * The source's filename, copied at encode time: the source is deleted when a pack is
+   * built, and the sticker still needs a name to be shown and searched by.
+   */
+  name?: string
   status: JobStatus
   progress: number
   stage: string

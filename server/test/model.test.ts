@@ -16,7 +16,7 @@ import {
   countPacksWithJob,
   removeJobFromAllPacks,
 } from '../src/db.ts'
-import { isEditable, dedupeMembership, stickerView } from '../src/sticker.ts'
+import { isEditable, dedupeMembership, stickerView, sourceSharedBy } from '../src/sticker.ts'
 import type { FileRecord, Job } from '../src/types.ts'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-model-'))
@@ -143,4 +143,20 @@ test('stickerView generates full view with normalized emojis and editability', (
     editable: true,
     emojis: ['🔥'],
   })
+})
+
+test('a built sticker keeps the name its source had', () => {
+  // Building a pack deletes the source; the name has to survive on the job.
+  const j = { ...job('jnamed', 'fgone'), name: 'Birthday clip.mp4' }
+  assert.equal(stickerView(j, undefined).name, 'Birthday clip.mp4')
+  assert.equal(stickerView(job('jlegacy1', 'fgone'), undefined).name, 'sticker-jlegacy1')
+})
+
+test('a source is kept while another sticker was cut from it', () => {
+  const all = [job('trimA', 'clip'), job('trimB', 'clip'), job('other', 'clip2')]
+  // Deleting trimA: trimB still needs the clip.
+  assert.equal(sourceSharedBy(all, 'clip', ['trimA']), true)
+  // Building a pack that holds both trims: nothing outside it uses the clip.
+  assert.equal(sourceSharedBy(all, 'clip', ['trimA', 'trimB']), false)
+  assert.equal(sourceSharedBy(all, 'clip2', ['other']), false)
 })

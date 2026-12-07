@@ -3,6 +3,9 @@
   "version": "1.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
   "description": "WhatsApp video sticker maker — trim, crop, compress to spec-compliant animated WebP",
   "scripts": {
     "dev": "concurrently -k \"tsx watch server/src/index.ts\" \"vite\"",
