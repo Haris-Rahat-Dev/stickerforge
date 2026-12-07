@@ -4,7 +4,7 @@ import { SpecBadge } from './StickerSpec.jsx'
 import EmojiPicker from './EmojiPicker.jsx'
 import { stickerDownloadUrl } from '../api.js'
 import type { StickerView } from '../types.js'
-import { matchesQuery } from '../flow.js'
+import { matchesQuery, displayName } from '../flow.js'
 import { Icon } from '../icons.jsx'
 
 export { matchesQuery }
@@ -93,7 +93,7 @@ export default function StickerLibrary({
                 {!s.editable && <span className="status-chip locked" title="Source deleted at build"><Icon name="lock" label="Locked" /></span>}
               </div>
               <div className="card-body">
-                <div className="card-name" title={s.name}>{s.name}</div>
+                <div className="card-name" title={s.name}>{displayName(s.name)}</div>
                 <div className="meta-line">
                   {packs.length === 0 ? 'in no pack' : `in ${packs.join(', ')}`}
                 </div>

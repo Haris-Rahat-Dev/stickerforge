@@ -193,3 +193,6 @@ export function matchesQuery(s: StickerView, q: string, packNames: string[] = []
   if (s.emojis && s.emojis.some(e => e.includes(needle))) return true
   return packNames.some(n => n.toLowerCase().includes(needle))
 }
+
+/** A sticker or upload as people read it: the file name without its extension. */
+export const displayName = (name: string): string => name.replace(/\.[a-z0-9]{2,5}$/i, '') || name

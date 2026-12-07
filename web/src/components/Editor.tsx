@@ -11,6 +11,7 @@ import StickerPreview from './StickerPreview.jsx'
 import { SpecTable } from './StickerSpec.jsx'
 import { toastError } from '../ui.jsx'
 import { Icon } from '../icons.jsx'
+import { displayName } from '../flow.js'
 
 function squareInside(r: CropRect): CropRect {
   const s = Math.min(r.w, r.h)
@@ -317,6 +318,10 @@ export default function Editor({
     if (busy) stopEncode()
     if (m === 'custom') {
       // Custom opens on exactly what the preset made, so its result stays addable.
+      // That is a fresh start, not an edit: nothing to undo back to.
+      history.current = []
+      undoing.current = true
+      setCanUndo(false)
       setSpans([presetWindow])
       setFps(presetFps(mode))
       setSpeed(1)
@@ -481,8 +486,9 @@ export default function Editor({
   useEffect(() => {
     const prev = lastSpans.current
     lastSpans.current = spans
-    if (prev === spans || JSON.stringify(prev) === JSON.stringify(spans)) return
+    if (prev === spans) return
     if (undoing.current) { undoing.current = false; return }
+    if (JSON.stringify(prev) === JSON.stringify(spans)) return
     const now = performance.now()
     if (now - lastChange.current > 500) {
       history.current = [...history.current.slice(-49), prev]
@@ -651,7 +657,7 @@ export default function Editor({
       <div className="editor-topbar">
         <button className="btn btn-ghost btn-sm" onClick={onClose}><Icon name="back" /> Back</button>
         <div className="editor-title">
-          <h2 title={file.originalName}>{file.originalName}</h2>
+          <h2 title={file.originalName}>{displayName(file.originalName)}</h2>
           <span className="meta-line">
             {isImage
               ? `image · ${meta.width}×${meta.height}`

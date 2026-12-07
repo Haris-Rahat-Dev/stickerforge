@@ -159,4 +159,7 @@ test('a source is kept while another sticker was cut from it', () => {
   // Building a pack that holds both trims: nothing outside it uses the clip.
   assert.equal(sourceSharedBy(all, 'clip', ['trimA', 'trimB']), false)
   assert.equal(sourceSharedBy(all, 'clip2', ['other']), false)
+  // An encode that failed or was cancelled made no sticker and holds nothing.
+  const dead = [...all, { id: 'failed', fileId: 'clip', status: 'error' as const }, { id: 'stopped', fileId: 'clip', status: 'cancelled' as const }]
+  assert.equal(sourceSharedBy(dead, 'clip', ['trimA', 'trimB']), false)
 })

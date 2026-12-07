@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import StickerPreview from './StickerPreview.jsx'
-import { matchesQuery } from '../flow.js'
+import { matchesQuery, displayName } from '../flow.js'
 import type { StickerView } from '../types.js'
 import { Icon } from '../icons.jsx'
 
@@ -37,7 +37,7 @@ export default function StickerPicker({
                 <StickerPreview jobId={s.jobId} className="thumb-cover" />
                 <span className="sticker-emoji">{s.emojis.join('')}</span>
               </div>
-              <div className="card-body"><div className="card-name" title={s.name}>{s.name}</div></div>
+              <div className="card-body"><div className="card-name" title={s.name}>{displayName(s.name)}</div></div>
             </div>
           ))}
         </div>

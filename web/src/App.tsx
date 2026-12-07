@@ -364,7 +364,7 @@ export default function App() {
     if (editable > 0 && !await ask({
       title: 'Build pack?',
       body: <>
-        <p>Building <b>{pack.name}</b> deletes the original {editable === 1 ? 'video' : 'videos'} for <b>{editable} sticker{editable === 1 ? '' : 's'}</b>.</p>
+        <p>Building <b>{pack.name}</b> deletes the original {editable === 1 ? 'file' : 'files'} for <b>{editable} sticker{editable === 1 ? '' : 's'}</b>.</p>
         <p>The stickers keep working and the pack can still be rebuilt, but they can no longer be re-cropped or re-trimmed.</p>
       </>,
       action: 'Build pack',

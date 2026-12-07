@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { videoUrl } from '../api.js'
 import type { FileRecord, UploadProgress } from '../types.js'
 import { Icon } from '../icons.jsx'
+import { displayName } from '../flow.js'
 
 const QUALITY: Record<string, string> = { good: '✓ Great', ok: '~ Usable', warn: '! Rough' }
 
@@ -125,7 +126,7 @@ function ShelfCard({ file, progress, error, onEdit, onDiscard }: {
           <Icon name="x" />
         </button>
       </div>
-      <div className="shelf-name" title={file.originalName}>{file.originalName}</div>
+      <div className="shelf-name" title={file.originalName}>{displayName(file.originalName)}</div>
       {why && (
         <ul className="quality-notes">
           {file.quality.notes.map(n => <li key={n.msg} className={`note note-${n.type}`}>{n.msg}</li>)}

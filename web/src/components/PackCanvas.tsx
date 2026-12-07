@@ -104,10 +104,10 @@ export default function PackCanvas(props: {
           </div>
         )}
         {pack.built && props.onShowInstall && !props.installOpen && (
-          <button className="btn btn-ghost btn-sm" type="button" style={{ marginLeft: 8 }} onClick={() => props.onShowInstall?.()}>Show install</button>
+          <button className="btn btn-ghost btn-sm" type="button" style={{ marginLeft: 8 }} onClick={() => props.onShowInstall?.()}>Install on phone</button>
         )}
         {pack.built && (
-          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code)} download title="The built pack as a .zip — for iOS (Sticker.ly) or keeping"><Icon name="download" /> .zip</a>
+          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code)} download title="The built pack as a .zip — for an iPhone (via Sticker.ly) or to keep a copy"><Icon name="download" /> Download .zip</a>
         )}
         <button className="btn btn-primary" disabled={!!reason || building} onClick={props.onBuild}>
           {building ? 'Building…' : <><Icon name={pack.stale || pack.built ? 'refresh' : 'bolt'} /> {pack.stale ? 'Rebuild to update phone' : pack.built ? 'Rebuild pack' : 'Build pack'}</>}

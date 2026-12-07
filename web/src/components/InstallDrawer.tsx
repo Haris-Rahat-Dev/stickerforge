@@ -38,7 +38,7 @@ export default function InstallDrawer({
       <aside className="drawer" onClick={e => e.stopPropagation()}>
         <button className="icon-btn drawer-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="x" /></button>
         <div className="install-head">
-          <h2><Icon name="check" /> Built — <em>{manifest.name}</em> · {manifest.stickers.length} stickers</h2>
+          <h2><Icon name="check" /> <em>{manifest.name}</em> is ready · {manifest.stickers.length} stickers</h2>
           {onRebuild && (
             <div className="install-actions">
               <button className="btn" onClick={onRebuild} disabled={building}>
@@ -55,7 +55,7 @@ export default function InstallDrawer({
         <div className="install-cols">
           <div className="qr-col">
             {qr ? <img className="qr" src={qr} alt="Scan to open on phone" /> : <div className="qr placeholder" />}
-            <div className="qr-code-text">Pack code: <code>{manifest.code}</code></div>
+            <div className="qr-code-text">Pack code <code>{manifest.code}</code></div>
           </div>
           <div className="handoff-col">
             <div className="sticker-row">
@@ -67,13 +67,14 @@ export default function InstallDrawer({
               ))}
             </div>
             <ol className="handoff">
-              <li><b>Scan the QR</b> with your phone camera → open in StickerForge (or type the code in the app).</li>
-              <li>Tap <b>Load pack</b>, then <b>Add to WhatsApp</b>.</li>
+              <li><b>Scan the code</b> with your phone’s camera. It opens the pack in the StickerForge app.</li>
+              <li>Tap <b>Load pack</b>.</li>
+              <li>Tap <b>Add to WhatsApp</b>.</li>
             </ol>
-            <p className="handoff-note">Phone fetches the pack from the StickerForge server over Tailscale (same account).</p>
+            <p className="handoff-note">No camera handy? Type the pack code into the app instead.</p>
+            <p className="handoff-note">Nothing loads? Your phone needs Tailscale switched on, signed in to the same account as this server.</p>
             <p className="handoff-note">
-              iPhone or keeping a copy? <a href={packDownloadUrl(manifest.code)} download><Icon name="download" /> Download the pack (.zip)</a> — the
-              stickers are standard animated WebP.
+              On an iPhone, or want a copy? <a href={packDownloadUrl(manifest.code)} download><Icon name="download" /> Download the pack (.zip)</a>
             </p>
           </div>
         </div>

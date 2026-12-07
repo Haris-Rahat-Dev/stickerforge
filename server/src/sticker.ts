@@ -69,9 +69,14 @@ export function stickerView(job: Job, source: FileRecord | undefined): StickerVi
  * upload, so deleting it for one would lock the other (and leave a pack rebuild nothing
  * to re-encode from if its cached WebP is ever missing).
  */
-export const sourceSharedBy = (jobs: Iterable<Pick<Job, 'id' | 'fileId'>>, fileId: string, exceptJobIds: Iterable<string>): boolean => {
+export const sourceSharedBy = (jobs: Iterable<Pick<Job, 'id' | 'fileId'> & { status?: Job['status'] }>, fileId: string, exceptJobIds: Iterable<string>): boolean => {
   const except = new Set(exceptJobIds)
-  for (const j of jobs) if (j.fileId === fileId && !except.has(j.id)) return true
+  for (const j of jobs) {
+    // A failed or cancelled encode made no sticker. It stays in memory until restart, and
+    // counting it kept the clip (and its sticker's "editable") after the pack was built.
+    if (j.status === 'error' || j.status === 'cancelled') continue
+    if (j.fileId === fileId && !except.has(j.id)) return true
+  }
   return false
 }
 
