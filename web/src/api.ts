@@ -124,6 +124,32 @@ export async function planSeams(settings: ConvertRequest, only?: number, signal?
   return res.json() as Promise<SeamPlan>
 }
 
+/** A stretch of the clip worth making the sticker from. */
+export interface Moment {
+  start: number
+  end: number
+  /** Its end carries on into its start. */
+  loops: boolean
+}
+
+/**
+ * The best windows of the request's length, best first. Empty when the whole clip already
+ * fits, and when the search fails: it is a suggestion, never a reason to stop.
+ */
+export async function findMoments(settings: ConvertRequest): Promise<Moment[]> {
+  for (let i = 0; i < 8; i++) {
+    const res = await apiFetch(`${BASE}/api/moments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }).catch(() => null)
+    const r = res?.ok ? await res.json().catch(() => null) as { moments: Moment[]; busy?: boolean } | null : null
+    if (!r?.busy) return r?.moments ?? []
+    await new Promise(done => setTimeout(done, 300))
+  }
+  return []
+}
+
 export interface PackManifest {
   identifier: string
   name: string

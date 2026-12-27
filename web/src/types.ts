@@ -59,6 +59,12 @@ export interface ConvertSettings {
   border: boolean
   /** Lowest WebP quality the encoder may use (unset = 30). Presets send 50. */
   minQ?: number
+  /** Play the cuts forward, then backward. */
+  boomerang?: boolean
+  /** Keep see-through pixels and leave the space around a fitted clip empty. */
+  transparent?: boolean
+  /** Make one background colour see-through. */
+  key?: { color: string; similarity: number }
 }
 
 export interface ConvertRequest extends ConvertSettings {
@@ -96,6 +102,8 @@ export interface StickerSpec {
   duration: number
   sizeBytes: number
   ssim: number | null
+  /** The file really has see-through pixels. */
+  alpha?: boolean
 }
 
 export interface Job {

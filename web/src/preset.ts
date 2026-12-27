@@ -1,4 +1,4 @@
-import { convert, estimate, watchJob, EncodeError, discardDraft, type JobEvent } from './api.js'
+import { convert, estimate, findMoments, watchJob, EncodeError, discardDraft, type JobEvent, type Moment } from './api.js'
 import { capFps, MAX_STICKER_SEC, nextFitLength } from './budget.js'
 import type { ConvertRequest, CropRect, FileRecord } from './types.js'
 
@@ -15,6 +15,9 @@ export function squareCrop(w: number, h: number): CropRect {
 export const needsFraming = (file: FileRecord): boolean =>
   Math.abs(file.meta.width / file.meta.height - 1) > 0.02
 
+/** The upload may have see-through parts: a PNG, a GIF, a palette image. */
+export const hasAlpha = (file: FileRecord): boolean => /^(rgba|bgra|argb|abgr|ya\d|yuva|gbrap|pal8)/.test(file.meta.pixFmt)
+
 /**
  * A preset's request: the whole frame (letterboxed when not square), 1×, one window.
  * Presets trim rather than crush: q30 turned smooth skin into visible blocks, so they
@@ -27,6 +30,7 @@ export function presetRequest(file: FileRecord, fps: number, start: number, len:
     speed: 1, fps, fit: framed ? 'contain' : 'cover', padColor: '#000000',
     crop: framed ? null : squareCrop(file.meta.width, file.meta.height), cropPos: 0.5, border: false,
     minQ: 50,
+    ...(hasAlpha(file) ? { transparent: true } : {}),
   }
 }
 
@@ -38,16 +42,49 @@ export async function fitPresetLength(
   request: (len: number) => ConvertRequest,
   len: number,
   alive: () => boolean = () => true,
+  tries = 3,
 ): Promise<number> {
-  for (let i = 0; i < 3 && alive(); i++) {
+  for (let tried = 0, waits = 0; tried < tries && alive();) {
     const e = await estimate(request(len)).catch(() => null)
-    if (e?.busy) { await new Promise(r => setTimeout(r, 500)); continue }
+    // One estimate per user at a time: an abandoned one takes a few seconds to clear.
+    if (e?.busy && ++waits <= 20) { await new Promise(r => setTimeout(r, 500)); continue }
+    tried++
     if (!e || e.fits !== false || e.maxSeconds == null) return len
     const next = nextFitLength(len, e.maxSeconds)
     if (next == null) return len
     len = next
   }
   return len
+}
+
+/**
+ * Where a preset should start, and how long it can run there. How much fits depends on the
+ * footage, and the lively part of a clip costs more than its opening: so size the opening
+ * once, roughly (each estimate takes seconds), find the best window of that length, size
+ * that, and look once more if it had to shrink.
+ */
+export async function fitBestMoment(
+  request: (start: number, len: number) => ConvertRequest,
+  duration: number,
+  alive: () => boolean = () => true,
+): Promise<{ start: number; len: number; moments: Moment[] }> {
+  let start = 0
+  let moments: Moment[] = []
+  let len = await fitPresetLength(l => request(0, l), Math.max(0.5, Math.min(MAX_STICKER_SEC, duration)), alive, 1)
+  for (let i = 0; i < 2 && alive(); i++) {
+    const found = await findMoments(request(0, len))
+    if (!found.length) {
+      if (i === 0) len = await fitPresetLength(l => request(0, l), len, alive)
+      break
+    }
+    moments = found
+    start = found[0].start
+    const want = found[0].end - found[0].start
+    const at = start
+    len = await fitPresetLength(l => request(at, l), want, alive)
+    if (len >= want * 0.9) break
+  }
+  return { start, len, moments }
 }
 
 /**
@@ -61,10 +98,11 @@ export async function encodeShort(
 ): Promise<string> {
   const fps = capFps(file.meta.fps)
   const duration = Math.max(file.meta.duration, 0.5)
-  const request = (len: number): ConvertRequest => presetRequest(file, fps, 0, len)
-  let len = file.kind === 'image'
-    ? 1
-    : await fitPresetLength(request, Math.max(0.5, Math.min(MAX_STICKER_SEC, duration)))
+  const best = file.kind === 'image'
+    ? { start: 0, len: 1 }
+    : await fitBestMoment((start, len) => presetRequest(file, fps, start, len), duration)
+  const request = (len: number): ConvertRequest => presetRequest(file, fps, best.start, len)
+  let len = best.len
   for (let attempt = 1; ; attempt++) {
     const jobId = await convert(request(len), true)
     try {

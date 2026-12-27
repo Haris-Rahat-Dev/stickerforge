@@ -30,6 +30,15 @@ export function planSpan(startSec: number, endSec: number, speed: number): { src
   return { srcSpan, outDur: Math.max(0.3, srcSpan / s) }
 }
 
+/**
+ * Source seconds played per sticker second. A boomerang plays every cut twice, so for
+ * every length rule it is the same as running at half speed.
+ */
+export function playRate(speed = 1, boomerang = false): number {
+  const s = speed > 0 ? speed : 1
+  return boomerang ? s / 2 : s
+}
+
 /** Longest source trim that still yields a legal output at this speed. */
 export function maxSrcSpanForSpeed(speed: number): number {
   const s = speed > 0 ? speed : 1

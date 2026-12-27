@@ -8,11 +8,12 @@ import { fileURLToPath } from 'node:url'
 import { probeVideo, probeMedia, assessQuality, detectCrop, SAFE_INPUT } from './probe.js'
 import { extractTray, buildFilters } from './convert.js'
 import { convertToAnimatedWebp, encodeSignal, estimateSticker, imageToAnimatedWebp, WebpBudgetError, type WebpResult } from './webp.js'
-import { capFps, maxSrcSpanForSpeed } from './budget.js'
+import { capFps, maxSrcSpanForSpeed, playRate } from './budget.js'
 import { keptSeconds, normalizeSpans, type Span } from './spans.js'
 import { createLimiter } from './queue.js'
 import { reapOrphans } from './reap.js'
-import { planSeams, seamFps } from './seams.js'
+import { clipPrints, planSeams, seamFps } from './seams.js'
+import { findMoments, MOMENT_SEARCH_SEC } from './moments.js'
 import { initDb, loadFiles, loadJobs, saveFile, saveJob, removeFile as dbRemoveFile,
   createPack, getPack, listPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
   setPackPublisher, setPackTray, setBuiltSig,
@@ -45,7 +46,7 @@ const webpCachePath = (jobId: string): string => path.join(WEB_CACHE, `${jobId}.
 // The encode reports what it measured; this is the shape the app stores and shows.
 const specOf = (r: WebpResult): StickerSpec => ({
   width: r.width, height: r.height, frames: r.frames, fps: r.fps,
-  duration: r.duration, sizeBytes: r.sizeBytes, ssim: r.ssim,
+  duration: r.duration, sizeBytes: r.sizeBytes, ssim: r.ssim, alpha: r.alpha,
 })
 
 // One place that decides what a progress event looks like, so the stream, the SSE
@@ -302,23 +303,26 @@ function parseSettings(body: Record<string, unknown>, rec: FileRecord): ConvertS
       crop: sanitizeCrop(body.crop as Partial<CropRect> | null, rec.meta),
       cropPos: clampPos(body.cropPos),
       border: !!body.border,
+      ...parseAlpha(body),
       ...withCaption(body.caption),
     }
   }
   // Up to 8×: the editor offers it, and at 8× six sticker seconds cover 48s of source.
   const speed = Math.min(8, Math.max(0.25, Number(body.speed) || 1))
+  const boomerang = body.boomerang === true
+  const maxKept = maxSrcSpanForSpeed(playRate(speed, boomerang))
   const start = Math.max(0, Number(body.start) || 0)
   // Slow motion stretches the timeline, so the legal source span grows with speed
   // and shrinks below 1× — otherwise a 0.5× pass would silently emit a 12s sticker.
   const end = Math.min(
-    Number(body.end) || Math.min(duration, maxSrcSpanForSpeed(speed)),
-    duration || maxSrcSpanForSpeed(speed),
-    start + maxSrcSpanForSpeed(speed),
+    Number(body.end) || Math.min(duration, maxKept),
+    duration || maxKept,
+    start + maxKept,
   )
   const raw: Span[] = Array.isArray(body.spans)
     ? (body.spans as Partial<Span>[]).map(s => ({ start: Number(s.start) || 0, end: Number(s.end) || 0 }))
     : [{ start, end }]
-  const spans = normalizeSpans(raw, duration || maxSrcSpanForSpeed(speed), maxSrcSpanForSpeed(speed))
+  const spans = normalizeSpans(raw, duration || maxKept, maxKept)
   const first = spans[0] ?? { start, end }
   return {
     // start/end mirror the first span so anything still reading those two fields
@@ -326,15 +330,30 @@ function parseSettings(body: Record<string, unknown>, rec: FileRecord): ConvertS
     start: first.start, end: first.end,
     spans: spans.length ? spans : [{ start: first.start, end: first.end }],
     speed,
-    fps: capFps(Number(body.fps) || rec.meta.fps),
+    // Slowed down, the source has fewer frames per sticker second. Asking for more only
+    // repeats some of them, unevenly.
+    fps: Math.min(capFps(Number(body.fps) || rec.meta.fps), speed < 1 && rec.meta.fps > 0 ? capFps(Math.max(1, rec.meta.fps * speed)) : Infinity),
     fit,
     padColor: /^#[0-9a-fA-F]{6}$/.test(String(body.padColor)) ? String(body.padColor) : '#000000',
     crop: sanitizeCrop(body.crop as Partial<CropRect> | null, rec.meta),
     cropPos: clampPos(body.cropPos),
     border: !!body.border,
     ...(Number(body.minQ) >= 30 ? { minQ: Math.min(70, Math.round(Number(body.minQ))) } : {}),
+    ...(boomerang ? { boomerang } : {}),
+    ...parseAlpha(body),
     ...withCaption(body.caption),
   }
+}
+
+/** Transparency, only when asked for, so older stickers' settings keep reading the same. */
+function parseAlpha(body: Record<string, unknown>): Pick<ConvertSettings, 'transparent' | 'key'> {
+  const k = body.key as { color?: unknown; similarity?: unknown } | null | undefined
+  const color = String(k?.color ?? '')
+  if (/^#[0-9a-fA-F]{6}$/.test(color)) {
+    const similarity = Math.min(0.5, Math.max(0.01, Number(k?.similarity) || 0.15))
+    return { transparent: true, key: { color, similarity } }
+  }
+  return body.transparent === true ? { transparent: true } : {}
 }
 
 const withCaption = (raw: unknown): { caption?: Caption } => {
@@ -531,11 +550,11 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
   jobs.set(jobId, job)
   if (signal) jobAbort.set(jobId, controller ?? new AbortController())
 
-  const { start, end, spans, speed, fps, fit, padColor, crop, cropPos, border, minQ } = settings
+  const { spans, fps, fit, border } = settings
 
   const task = rec.kind === 'image'
     ? async () => {
-        const webp = await imageToAnimatedWebp({ inputPath: rec.path, outPath: outputPath, start, end, fps, fit, padColor, crop, cropPos, border, overlayPath: overlayOf(settings) })
+        const webp = await imageToAnimatedWebp({ inputPath: rec.path, outPath: outputPath, ...settings, overlayPath: overlayOf(settings) })
         job.spec = specOf(webp)
         return webp
       }
@@ -545,8 +564,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
         // WhatsApp WebP from the original, not the VP9 WebM — a second lossy
         // generation was the pixelation. Settings apply once here.
         const webp = await convertToAnimatedWebp({
-          inputPath: rec.path, outPath: outputPath,
-          start, end, spans, speed, fps, fit, padColor, crop, cropPos, border, minQ,
+          inputPath: rec.path, outPath: outputPath, ...settings,
           overlayPath: overlayOf(settings),
         }, (p, stage) => {
           job.progress = p
@@ -681,12 +699,41 @@ app.post('/api/seams', ah(async (req, res) => {
     res.json(await probeQueue.run(() => planSeams({
       inputPath: rec.path, spans, duration: rec.meta.duration, fps: seamFps(s.fps, s.speed), only,
       preVf: cropF + buildFilters(s.fit, s.padColor, s.cropPos, s.border),
-      maxKept: maxSrcSpanForSpeed(s.speed),
+      maxKept: maxSrcSpanForSpeed(playRate(s.speed, s.boomerang)),
+      boomerang: s.boomerang,
     })))
   } catch {
     res.json({ unknown: true })   // a failed probe must never block editing
   } finally {
     seamProbing.delete(req.userId)
+  }
+}))
+
+// Best moments: where in the clip a window of this length is liveliest and loops back on
+// itself. Empty when the whole clip already fits.
+const momentProbing = new Set<string>()
+app.post('/api/moments', ah(async (req, res) => {
+  const rec = ownedFile(req, String(req.body.fileId || ''))
+  if (!rec) { res.status(404).json({ error: 'File not found' }); return }
+  if (rec.kind === 'image') { res.json({ moments: [] }); return }
+  if (momentProbing.has(req.userId)) { res.json({ busy: true, moments: [] }); return }
+  momentProbing.add(req.userId)
+  try {
+    const s = parseSettings(req.body, rec)
+    const cropF = s.crop ? `crop=${s.crop.w}:${s.crop.h}:${s.crop.x}:${s.crop.y},` : ''
+    // The same frames the seams score, so the two share one decode. A long clip is read
+    // more coarsely: every start is compared with every end.
+    const long = rec.meta.duration > 60
+    const fps = seamFps(long ? Math.min(15, s.fps) : s.fps, s.speed)
+    const prints = await probeQueue.run(() => clipPrints(
+      rec.path, fps, cropF + buildFilters(s.fit, s.padColor, s.cropPos, s.border),
+      rec.meta.duration > MOMENT_SEARCH_SEC ? MOMENT_SEARCH_SEC : 0,
+    ))
+    res.json({ moments: findMoments(prints, fps, keptSeconds(s.spans)) })
+  } catch {
+    res.json({ moments: [] })   // a suggestion is never worth blocking the editor for
+  } finally {
+    momentProbing.delete(req.userId)
   }
 }))
 

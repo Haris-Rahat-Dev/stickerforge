@@ -107,13 +107,13 @@ export function blankEdges(prints: Uint8Array[], fps: number, pieces: Span[]): S
 // on every edit in Custom, and one pass (~0.1–0.3s even for a 65s clip) serves every
 // seam, the hard-cut scan and the blank check — so they all see the same frames.
 const printCache = new Map<string, Promise<Uint8Array[]>>()
-export function clipPrints(inputPath: string, fps: number, preVf = ''): Promise<Uint8Array[]> {
-  const key = `${inputPath}|${fps}|${preVf}`
+export function clipPrints(inputPath: string, fps: number, preVf = '', maxSec = 0): Promise<Uint8Array[]> {
+  const key = `${inputPath}|${fps}|${preVf}|${maxSec}`
   let hit = printCache.get(key)
   if (!hit) {
     const chain = [`fps=${fps}`, preVf, `scale=${SIDE}:${SIDE}:flags=area,format=gray`].filter(Boolean).join(',')
     hit = new Promise<Uint8Array[]>((resolve, reject) => {
-      const p = spawn('ffmpeg', ['-v', 'error', ...SAFE_INPUT, '-i', inputPath,
+      const p = spawn('ffmpeg', ['-v', 'error', ...(maxSec ? ['-t', String(maxSec)] : []), ...SAFE_INPUT, '-i', inputPath,
         '-vf', chain, '-f', 'rawvideo', 'pipe:1'], { timeout: 120_000, killSignal: 'SIGKILL' })
       const chunks: Buffer[] = []
       p.stdout.on('data', d => chunks.push(d))
@@ -176,6 +176,8 @@ export async function planSeams(opts: {
   preVf: string
   only?: number | null
   maxKept?: number
+  /** Runs back to its first frame, so there is no loop seam to score. */
+  boomerang?: boolean
 }): Promise<SeamPlan> {
   const { inputPath, duration, fps, preVf, only, maxKept = MAX_STICKER_SEC } = opts
   const pieces = opts.spans.map(s => ({ ...s }))
@@ -191,7 +193,7 @@ export async function planSeams(opts: {
   let grew = 0
   const seams: SeamReport[] = []
 
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < (opts.boomerang ? n - 1 : n); i++) {
     const loop = i === n - 1
     const A = pieces[i]
     const B = pieces[(i + 1) % n]

@@ -58,6 +58,19 @@ export interface ConvertSettings {
    * — the same pixels its preview shows — stored once under data/captions/<id>.png.
    */
   caption?: Caption
+  /** Play the cuts forward, then backward. The sticker runs twice as long as the cuts. */
+  boomerang?: boolean
+  /** Keep see-through pixels, and leave the space around a fitted clip empty, not padColor. */
+  transparent?: boolean
+  /** Make one background colour see-through (implies `transparent`). */
+  key?: ColorKey
+}
+
+export interface ColorKey {
+  /** #rrggbb */
+  color: string
+  /** ffmpeg colorkey similarity: 0.01 (that exact colour) to 0.5 (anything like it). */
+  similarity: number
 }
 
 export interface Caption {
@@ -112,6 +125,8 @@ export interface StickerSpec {
   sizeBytes: number
   /** Luma SSIM vs the source frame; null when it could not be measured. */
   ssim: number | null
+  /** The file really has see-through pixels. Absent on stickers made before this was read. */
+  alpha?: boolean
 }
 
 export interface Job {

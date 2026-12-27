@@ -28,12 +28,13 @@ const PATHS: Record<string, () => ReactNode> = {
   chevLeft: () => <path d="M14 6l-6 6 6 6" />,
   chevRight: () => <path d="M10 6l6 6-6 6" />,
   loop: () => <path d="M7 9a3 3 0 1 0 0 6c2 0 3.5-1.5 5-3s3-3 5-3a3 3 0 1 1 0 6c-2 0-3.5-1.5-5-3s-3-3-5-3z" />,
+  grip: () => <path d="M9 5.5v.01M15 5.5v.01M9 12v.01M15 12v.01M9 18.5v.01M15 18.5v.01" strokeWidth="3.4" strokeLinecap="round" />,
   info: () => <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.2v.6" /></>,
 }
 
 export type IconName = 'plus' | 'x' | 'back' | 'check' | 'bolt' | 'refresh' | 'download' | 'phone' | 'box'
   | 'copy' | 'scissors' | 'search' | 'lock' | 'star' | 'grid' | 'play' | 'pause' | 'chevLeft' | 'chevRight'
-  | 'loop' | 'info'
+  | 'loop' | 'info' | 'grip'
 
 /** Decorative by default: the button or label next to it carries the meaning. */
 export function Icon({ name, label }: { name: IconName; label?: string }) {

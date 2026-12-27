@@ -3,11 +3,11 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { buildFilters } from './convert.js'
-import { BAIL_MARGIN, fpsSteps, lowestQuality, MAX_STICKER_SEC, planLadder, qualityCurve, qualityLadder, secondsThatFit, WEBP_TARGET, type SizeSample } from './budget.js'
+import { framingFilters, overlayFilter, wantsAlpha } from './convert.js'
+import { BAIL_MARGIN, fpsSteps, lowestQuality, MAX_STICKER_SEC, planLadder, playRate, qualityCurve, qualityLadder, secondsThatFit, WEBP_TARGET, type SizeSample } from './budget.js'
 import { concatPrefix, keptSeconds, type Span } from './spans.js'
 import { SAFE_INPUT } from './probe.js'
-import type { ConvertSettings, CropRect, FitMode } from './types.js'
+import type { ColorKey, ConvertSettings, CropRect, FitMode } from './types.js'
 
 /**
  * The running encode's abort signal, ambient so every ffmpeg/cwebp/img2webp spawned
@@ -44,11 +44,13 @@ export interface WebpResult {
    * it — what the encoder actually kept, on a scale where 1.0 is identical.
    */
   ssim: number | null
+  /** The file has see-through pixels. */
+  alpha: boolean
 }
 
 /** Read back what is actually in the file, rather than trusting what we asked for. */
 export async function inspectWebp(outPath: string): Promise<{
-  width: number; height: number; frames: number; fps: number; duration: number
+  width: number; height: number; frames: number; fps: number; duration: number; alpha: boolean
 }> {
   const info = await capture('webpmux', ['-info', outPath])
   const canvas = /Canvas size:\s*(\d+)\s*x\s*(\d+)/.exec(info)
@@ -64,7 +66,29 @@ export async function inspectWebp(outPath: string): Promise<{
     // 990ms reads as 30.3fps), and a fractional rate would look like a spec breach.
     fps: duration > 0 ? Math.round(durations.length / duration) : 0,
     duration: Math.round(duration * 1000) / 1000,
+    alpha: /Features present:.*\btransparency\b/.test(info),
   }
+}
+
+/**
+ * Frame 1 as a full-canvas PNG, using only libwebp's own tools to decode it. It is a
+ * keyframe, but a see-through sticker's is stored cropped to its visible part, so it is
+ * put back in its place on the canvas.
+ */
+export async function firstFramePng(webp: string, png: string, tmp: string): Promise<void> {
+  const one = path.join(tmp, 'frame1.webp')
+  await run('webpmux', ['-get', 'frame', '1', webp, '-o', one])
+  const info = await capture('webpmux', ['-info', webp])
+  const canvas = /Canvas size:\s*(\d+)\s*x\s*(\d+)/.exec(info)
+  const f = /^\s*1:\s+(\d+)\s+(\d+)\s+\w+\s+(\d+)\s+(\d+)/m.exec(info)
+  if (!canvas || !f || (f[1] === canvas[1] && f[2] === canvas[2])) {
+    await run('dwebp', [one, '-quiet', '-o', png])
+    return
+  }
+  const part = path.join(tmp, 'frame1-part.png')
+  await run('dwebp', [one, '-quiet', '-o', part])
+  await run('ffmpeg', ['-y', '-v', 'error', '-i', part,
+    '-vf', `format=rgba,pad=${canvas[1]}:${canvas[2]}:${f[3]}:${f[4]}:color=black@0`, '-frames:v', '1', png])
 }
 
 /**
@@ -72,23 +96,22 @@ export async function inspectWebp(outPath: string): Promise<{
  * so timebases match; gray keeps it a luma measure and stops chroma subsampling from
  * dominating the score.
  */
-async function frameSsim(referencePng: string, outPath: string, tmp: string): Promise<number | null> {
+async function frameSsim(referencePng: string, outPath: string, tmp: string, alpha: boolean): Promise<number | null> {
   const decoded = path.join(tmp, 'decoded.png')
   try {
     try {
       await run('ffmpeg', ['-y', '-v', 'error', '-i', outPath, '-frames:v', '1', decoded])
     } catch {
       // ffmpeg < 7.1 (Ubuntu 22.04's 4.4, i.e. the VM) cannot decode animated WebP, which
-      // left every hosted sticker with ssim: null. Frame 1 is a full-canvas keyframe, so
-      // libwebp's own tools can pull it out undistorted.
-      const first = path.join(tmp, 'frame1.webp')
-      await run('webpmux', ['-get', 'frame', '1', outPath, '-o', first])
-      await run('dwebp', [first, '-quiet', '-o', decoded])
+      // left every hosted sticker with ssim: null.
+      await firstFramePng(outPath, decoded, tmp)
     }
+    // libwebp rewrites the colour of fully see-through pixels, which nobody sees.
+    const luma = alpha ? 'format=gbrap,premultiply=inplace=1,format=gray' : 'format=gray'
     // The SSIM summary is logged at info level, so this must not run with -v error.
     const out = await capture('ffmpeg', [
       '-hide_banner', '-nostats', '-i', referencePng, '-i', decoded,
-      '-filter_complex', '[0:v]format=gray[a];[1:v]format=gray[b];[a][b]ssim',
+      '-filter_complex', `[0:v]${luma}[a];[1:v]${luma}[b];[a][b]ssim`,
       '-frames:v', '1', '-f', 'null', '-',
     ])
     const all = /All:([0-9.]+)/.exec(out)
@@ -119,10 +142,10 @@ interface HeldFrame {
 async function verify(outPath: string, referencePng: string | null, tmp: string): Promise<WebpResult> {
   const { size } = await stat(outPath)
   const seen = await inspectWebp(outPath)
-  const ssim = referencePng ? await frameSsim(referencePng, outPath, tmp) : null
+  const ssim = referencePng ? await frameSsim(referencePng, outPath, tmp, seen.alpha) : null
   return {
     sizeBytes: size, frames: seen.frames, fps: seen.fps,
-    width: seen.width, height: seen.height, duration: seen.duration, ssim,
+    width: seen.width, height: seen.height, duration: seen.duration, ssim, alpha: seen.alpha,
   }
 }
 
@@ -133,10 +156,11 @@ export class WebpBudgetError extends Error {
    * `sizeBytes`/`atQ` say what gave it away — a real mux or a projection, possibly well
    * above the floor. The trim hint is scaled from `floorBytes`, the size at the cheapest
    * rung the ladder could still reach: scaling from a q90 mux told users to cut a clip
-   * that fits at q30 down to a third of its length.
+   * that fits at q30 down to a third of its length. `rate` (playRate) turns the sticker
+   * seconds that fit into the seconds of clip the user has to trim to.
    */
-  constructor(sizeBytes: number, durationSec: number, fps: number, atQ: number, floorBytes = sizeBytes) {
-    const maxSeconds = secondsThatFit(durationSec, floorBytes)
+  constructor(sizeBytes: number, durationSec: number, fps: number, atQ: number, floorBytes = sizeBytes, rate = 1) {
+    const maxSeconds = Math.round(secondsThatFit(durationSec, floorBytes) * rate * 10) / 10
     super(`Won't fit at ${Math.round(fps)}fps (${Math.round(sizeBytes / 1024)}KB at q${atQ}). Trim to ~${maxSeconds}s to keep motion.`)
     this.name = 'WebpBudgetError'
     this.maxSeconds = maxSeconds
@@ -233,6 +257,14 @@ interface Framing {
   cropPos: number
   border: boolean
   overlay: string | null
+  boomerang: boolean
+  transparent: boolean
+  key?: ColorKey
+}
+
+/** Forward then back. Both end frames are left out of the way back, or each would play twice. */
+export function boomerangOf<T>(frames: T[]): T[] {
+  return [...frames, ...frames.slice(1, -1).reverse()]
 }
 
 /**
@@ -242,7 +274,7 @@ interface Framing {
  */
 function stickerChain(f: Framing, fps: number): string {
   const cropF = f.crop ? `crop=${f.crop.w}:${f.crop.h}:${f.crop.x}:${f.crop.y},` : ''
-  return `setpts=PTS/${f.speed},fps=${fps},${cropF}${buildFilters(f.fit, f.padColor, f.cropPos, f.border)}`
+  return `setpts=PTS/${f.speed},fps=${fps},${cropF}${framingFilters(f)}`
 }
 
 /**
@@ -256,7 +288,7 @@ function sourceArgs(inputPath: string, spans: Span[], f: Framing, fps: number, a
   const tail = after ? `,${after}` : ''
   // The caption is the second input; overlay repeats its single frame over the whole clip.
   const cap = f.overlay ? [...SAFE_INPUT, '-i', f.overlay] : []
-  const top = (graph: string): string => f.overlay ? `${graph}[s];[s][1:v]overlay=0:0${tail}[out]` : `${graph}${tail}[out]`
+  const top = (graph: string): string => f.overlay ? `${graph}[s];[s][1:v]${overlayFilter(wantsAlpha(f))}${tail}[out]` : `${graph}${tail}[out]`
   if (spans.length < 2) {
     const s = spans[0]
     const head = ['-ss', String(s.start), '-t', String(Math.max(0.1, s.end - s.start)), ...SAFE_INPUT, '-i', inputPath]
@@ -349,8 +381,9 @@ interface TierModel {
  * (where the encode fails), so the two decisions that matter are read, not extrapolated.
  */
 async function modelTier(inputPath: string, spans: Span[], f: Framing, fps: number, lowestQ: number, tmp: string): Promise<TierModel | null> {
-  const held = await probeHoldCount(inputPath, spans, f, fps, tmp)
-  if (held <= 0) return null
+  const once = await probeHoldCount(inputPath, spans, f, fps, tmp)
+  if (once <= 0) return null
+  const held = f.boomerang ? Math.max(once, once * 2 - 2) : once
   const cost = await sampleFrameCost(inputPath, spans, f, fps, lowestQ < 70 ? [70, lowestQ] : [90, 70], tmp)
   if (!cost) return null
   const perFrame = qualityCurve(cost[0], cost[1])
@@ -378,16 +411,16 @@ async function cachedTier(inputPath: string, spans: Span[], f: Framing, fps: num
  * an animated pack).
  */
 export async function imageToAnimatedWebp(opts: WebpOptions): Promise<WebpResult> {
-  const { inputPath, outPath, fit, padColor, crop, cropPos, border, overlayPath } = opts
+  const { inputPath, outPath, crop, overlayPath } = opts
   const tmp = fs_mkdtemp()
   await mkdir(tmp, { recursive: true })
   try {
     const cropF = crop ? `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},` : ''
-    const filters = buildFilters(fit, padColor, cropPos, border)
+    const filters = framingFilters(opts)
     const png = path.join(tmp, 'f.png')
     const webp = path.join(tmp, 'f.webp')
     const frame = overlayPath
-      ? [...SAFE_INPUT, '-i', overlayPath, '-filter_complex', `[0:v]${cropF}${filters}[s];[s][1:v]overlay=0:0[out]`, '-map', '[out]']
+      ? [...SAFE_INPUT, '-i', overlayPath, '-filter_complex', `[0:v]${cropF}${filters}[s];[s][1:v]${overlayFilter(wantsAlpha(opts))}[out]`, '-map', '[out]']
       : ['-vf', `${cropF}${filters}`]
     await run('ffmpeg', ['-y', ...SAFE_INPUT, '-i', inputPath, ...frame, '-frames:v', '1', png])
     for (const q of [90, 75, 60, 45]) {
@@ -422,10 +455,11 @@ function qualityLabel(q: number): EstimateResult['quality'] {
   return 'very soft'
 }
 
-const framingOf = (o: Pick<ConvertSettings, 'crop' | 'fit' | 'padColor' | 'cropPos' | 'border'> & { speed?: number; overlayPath?: string | null }): Framing => ({
+const framingOf = (o: Pick<ConvertSettings, 'crop' | 'fit' | 'padColor' | 'cropPos' | 'border' | 'boomerang' | 'transparent' | 'key'> & { speed?: number; overlayPath?: string | null }): Framing => ({
   speed: o.speed && o.speed > 0 ? o.speed : 1,
   crop: o.crop, fit: o.fit, padColor: o.padColor, cropPos: o.cropPos, border: o.border,
   overlay: o.overlayPath ?? null,
+  boomerang: !!o.boomerang, transparent: !!o.transparent, key: o.key,
 })
 
 /**
@@ -438,7 +472,8 @@ export async function estimateSticker(inputPath: string, opts: ConvertSettings &
   const spans = opts.spans && opts.spans.length ? opts.spans : [{ start: opts.start, end: opts.end }]
   const kept = keptSeconds(spans)
   const framing = framingOf(opts)
-  const outDur = kept / framing.speed
+  const rate = playRate(framing.speed, framing.boomerang)
+  const outDur = kept / rate
   const steps = fpsSteps(opts.fps)
   const lowestQ = lowestQuality(opts.minQ)
   // Bias conservative: the sample is one stretch of the clip, which can be calmer than
@@ -466,8 +501,8 @@ export async function estimateSticker(inputPath: string, opts: ConvertSettings &
       qNeeded: land.q,
       quality: qualityLabel(land.q),
       maxSeconds: land.fits
-        ? Math.min(MAX_STICKER_SEC * framing.speed, kept)
-        : Math.round(secondsThatFit(outDur, land.floorBytes, target) * framing.speed * 10) / 10,
+        ? Math.min(MAX_STICKER_SEC * rate, kept)
+        : Math.round(secondsThatFit(outDur, land.floorBytes, target) * rate * 10) / 10,
     }
   } finally {
     await rm(tmp, { recursive: true, force: true })
@@ -489,7 +524,8 @@ export async function convertToAnimatedWebp(
   const { inputPath, outPath, start, end, fps, minQ } = opts
   const spans: Span[] = opts.spans && opts.spans.length ? opts.spans : [{ start, end }]
   const framing = framingOf(opts)
-  const outDur = Math.max(0.3, keptSeconds(spans) / framing.speed)
+  const rate = playRate(framing.speed, framing.boomerang)
+  const outDur = Math.max(0.3, keptSeconds(spans) / rate)
   const tmp = fs_mkdtemp()
   const framesDir = path.join(tmp, 'frames')
   await mkdir(framesDir, { recursive: true })
@@ -518,7 +554,7 @@ export async function convertToAnimatedWebp(
       if (model) {
         const floor = model.bytesAt(floorQ)
         if (floor > WEBP_TARGET * BAIL_MARGIN) {
-          if (isLast) throw new WebpBudgetError(floor, outDur, outFps, floorQ)
+          if (isLast) throw new WebpBudgetError(floor, outDur, outFps, floorQ, floor, rate)
           progress?.(base + span, `${Math.round(outFps)}fps won't fit — trying a lower rate`)
           continue
         }
@@ -535,13 +571,14 @@ export async function convertToAnimatedWebp(
         '-progress', 'pipe:1', '-nostats',
         ...sourceArgs(inputPath, spans, framing, outFps),
         '-compression_level', '1', `${framesDir}/f%04d.png`,
-      ], f => progress?.(base + f * span * 0.5, `Extracting ${Math.round(outFps)}fps frames`), outDur)
+      ], f => progress?.(base + f * span * 0.5, `Extracting ${Math.round(outFps)}fps frames`), keptSeconds(spans) / framing.speed)
 
       const frames = (await readdir(framesDir)).filter(f => f.endsWith('.png')).sort()
         .map(f => path.join(framesDir, f))
       if (frames.length === 0) throw new Error('no frames extracted')
       lastFps = outFps
-      const held = await holdItems(framesDir, frames, outFps, tmp)
+      const once = await holdItems(framesDir, frames, outFps, tmp)
+      const held = framing.boomerang ? boomerangOf(once) : once
       progress?.(base + span * 0.6, 'Measuring motion')
 
       const ladder = rungs.slice(startAt)
@@ -559,7 +596,7 @@ export async function convertToAnimatedWebp(
         if (samples.length >= 2) {
           const floor = qualityCurve(samples[samples.length - 2], samples[samples.length - 1])(floorQ)
           if (floor > WEBP_TARGET * BAIL_MARGIN) {
-            if (isLast) throw new WebpBudgetError(size, outDur, outFps, q, floor)
+            if (isLast) throw new WebpBudgetError(size, outDur, outFps, q, floor, rate)
             nextFps = true
             break
           }
@@ -567,7 +604,7 @@ export async function convertToAnimatedWebp(
       }
       if (nextFps) progress?.(base + span, `${Math.round(outFps)}fps won't fit — trying a lower rate`)
     }
-    throw new WebpBudgetError(lastSize, outDur, lastFps, lowestQ)
+    throw new WebpBudgetError(lastSize, outDur, lastFps, lowestQ, lastSize, rate)
   } finally {
     await rm(tmp, { recursive: true, force: true })
   }

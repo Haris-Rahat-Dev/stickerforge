@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, type SeamLabel, type SeamPlan } from '../api.js'
+import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, type Moment, type SeamLabel, type SeamPlan } from '../api.js'
 import type { ConvertRequest, ConvertSettings, CropRect, EstimateResult, FileRecord, FitMode, StickerSpec } from '../types.js'
-import { capFps, fpsChoices, MAX_STICKER_SEC, nextFitLength } from '../budget.js'
-import { FIT_ATTEMPTS, LONG_FPS, fitPresetLength, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
+import { capFps, fpsChoices, MAX_STICKER_SEC, nextFitLength, playRate } from '../budget.js'
+import { FIT_ATTEMPTS, LONG_FPS, fitBestMoment, fitPresetLength, hasAlpha, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
 import { renderCaption, type CaptionArt, type CaptionPos } from '../caption.js'
 import EmojiPicker from './EmojiPicker.jsx'
 import { keptSeconds, normalizeSpans, splitAt, type Span } from '../spans.js'
 import Timeline, { clock, sourceTimeAt } from './Timeline.jsx'
+import KeyPreview from './KeyPreview.jsx'
+import { edgeColor } from '../colorkey.js'
 import StickerPreview from './StickerPreview.jsx'
 import { SpecTable } from './StickerSpec.jsx'
 import { toastError } from '../ui.jsx'
@@ -23,7 +25,9 @@ function squareInside(r: CropRect): CropRect {
  * keeps ~60–90% more seconds. Custom: the full editor, previewed after generating.
  */
 export type EditorMode = 'short' | 'long' | 'custom'
-const SPEEDS = [1, 1.25, 1.5, 2, 3, 4, 6, 8]
+/** What is behind the picture: black, nothing, or nothing where one colour was. */
+type Background = 'solid' | 'clear' | 'key'
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8]
 /** A touch screen has no space bar or arrow keys: leave the shortcuts out of the hints. */
 const TOUCH = typeof window !== 'undefined' && window.matchMedia('(hover: none) and (pointer: coarse)').matches
 
@@ -66,7 +70,6 @@ export default function Editor({
   const meta = file.meta
   const duration = Math.max(meta.duration, 0.5)
   const sourceFps = capFps(meta.fps)
-  const choices = fpsChoices(meta.fps)
   const isImage = file.kind === 'image'
   const needsFraming = framingNeeded(file)
   // A source already at or under 15fps has nothing for Long to trade.
@@ -77,26 +80,42 @@ export default function Editor({
   // re-encode a plain clip and offer it as the replacement, dropping cuts and caption.
   const was = initial?.settings
   const wasSpeed = was && was.speed > 0 ? was.speed : 1
+  const alphaSource = hasAlpha(file)
   const [mode, setMode] = useState<EditorMode>(isImage || was ? 'custom' : 'short')
   const [presetStart, setPresetStart] = useState(0)
   const [presetLen, setPresetLen] = useState(Math.min(MAX_STICKER_SEC, duration))
   const [presetTick, setPresetTick] = useState(0)
+  // Presets open on the clip's best moment. `pickedFor` is the mode that was last done for;
+  // once the user picks a place themselves, that place stays.
+  const [moments, setMoments] = useState<Moment[]>([])
+  const pickedFor = useRef<EditorMode | null>(null)
+  const userPicked = useRef(false)
+  /** Length to ask for at the chosen place; null = as long as fits. */
+  const wantLen = useRef<number | null>(null)
 
   const [spans, setSpans] = useState<Span[]>(() => {
     const whole = [{ start: 0, end: Math.min(MAX_STICKER_SEC, duration) }]
     if (!was) return whole
     const saved = was.spans?.length ? was.spans : [{ start: was.start, end: was.end }]
-    const kept = normalizeSpans(saved, duration, Math.min(MAX_STICKER_SEC * wasSpeed, duration))
+    const kept = normalizeSpans(saved, duration, Math.min(MAX_STICKER_SEC * playRate(wasSpeed, !!was.boomerang), duration))
     return kept.length ? kept : whole
   })
   const [crop, setCrop] = useState<CropRect>(() => was?.crop ?? squareCrop(meta.width, meta.height))
   const [pad, setPad] = useState(was ? was.fit === 'contain' : needsFraming)
   const [cropDetecting, setCropDetecting] = useState(false)
   const [border, setBorder] = useState(was?.border ?? false)
-  const [fps, setFps] = useState(was && choices.includes(was.fps) ? was.fps : sourceFps)
   // Playback speed. Measured: 4s of busy source at 2× fits at q70 (worst frame 0.987)
   // where the same 4s at 1× needs the blocky q30 — half the frames, same moment.
   const [speed, setSpeed] = useState(wasSpeed)
+  // Slowed down, a clip has fewer frames per sticker second: offer only what it has.
+  const choices = fpsChoices(meta.fps * Math.min(1, speed))
+  const [fpsPick, setFps] = useState(was && choices.includes(was.fps) && was.fps !== choices[0] ? was.fps : sourceFps)
+  const fps = Math.min(fpsPick, choices[0])
+  const [boomerang, setBoomerang] = useState(!!was?.boomerang)
+  const outRate = playRate(speed, boomerang)
+  const [bg, setBg] = useState<Background>(was ? (was.key ? 'key' : was.transparent ? 'clear' : 'solid') : alphaSource ? 'clear' : 'solid')
+  const [keyColor, setKeyColor] = useState(was?.key?.color ?? '#00ff00')
+  const [keySim, setKeySim] = useState(was?.key?.similarity ?? 0.15)
 
   const [emojis, setEmojis] = useState<string[]>(initial?.emojis.length ? initial.emojis : ['😂'])
   // Caption: typed text and position; `caption` is the rendered bitmap that both the
@@ -126,6 +145,7 @@ export default function Editor({
   const [estimating, setEstimating] = useState(false)
 
   const videoRef = useRef<HTMLVideoElement>(null)
+  const imageRef = useRef<HTMLImageElement>(null)
   const playingRef = useRef(playing)
   playingRef.current = playing
   const scrubbing = useRef(false)
@@ -158,6 +178,9 @@ export default function Editor({
   const customReq: ConvertRequest = {
     fileId: file.id, start: spans[0].start, end: spans[spans.length - 1].end, spans,
     speed, fps, fit, padColor: '#000000', crop: pad ? null : crop, cropPos: 0.5, border,
+    ...(boomerang ? { boomerang } : {}),
+    ...(bg !== 'solid' ? { transparent: true } : {}),
+    ...(bg === 'key' ? { key: { color: keyColor, similarity: keySim } } : {}),
     ...captionPart,
   }
 
@@ -236,15 +259,28 @@ export default function Editor({
     if (isImage || mode === 'custom') return
     const ticket = ++runRef.current
     const m = mode
-    const start = presetStart
+    let start = presetStart
     presetCaption.current = captionKeyRef.current
     void (async () => {
       setBusy({ progress: 0, stage: 'sizing the clip' })
-      let len = await fitPresetLength(
-        l => presetReq(m, start, l),
-        Math.max(0.5, Math.min(MAX_STICKER_SEC, duration - start)),
-        () => runRef.current === ticket,
-      )
+      const alive = (): boolean => runRef.current === ticket
+      let len: number
+      if (!userPicked.current && pickedFor.current !== m) {
+        const best = await fitBestMoment((s, l) => presetReq(m, s, l), duration, alive)
+        if (!alive()) return
+        start = best.start
+        len = best.len
+        pickedFor.current = m
+        wantLen.current = best.moments.length ? len : null
+        setMoments(best.moments)
+        setPresetStart(start)
+      } else {
+        len = await fitPresetLength(
+          l => presetReq(m, start, l),
+          Math.max(0.5, Math.min(wantLen.current ?? MAX_STICKER_SEC, duration - start)),
+          alive,
+        )
+      }
       for (let attempt = 1; attempt <= FIT_ATTEMPTS; attempt++) {
         if (runRef.current !== ticket) return
         setPresetLen(len)
@@ -325,6 +361,8 @@ export default function Editor({
       setSpans([presetWindow])
       setFps(presetFps(mode))
       setSpeed(1)
+      setBoomerang(false)
+      setBg(alphaSource ? 'clear' : 'solid')
       setPad(needsFraming)
       setCrop(squareCrop(meta.width, meta.height))
       setBorder(false)
@@ -413,7 +451,7 @@ export default function Editor({
   }, [captionKey, mode, isImage])
 
   // Live projection — Custom only. Presets measure the real encode instead.
-  const estKey = JSON.stringify({ s: spans, c: pad ? null : crop, b: border, p: pad, f: fps, v: speed, t: caption?.url.length && `${caption.text}|${caption.pos}` })
+  const estKey = JSON.stringify({ s: spans, c: pad ? null : crop, b: border, p: pad, f: fps, v: speed, m: boomerang, k: bg === 'key' ? [keyColor, keySim] : bg, t: caption?.url.length && `${caption.text}|${caption.pos}` })
   useEffect(() => {
     if (isImage || mode !== 'custom') return
     const ctrl = new AbortController()
@@ -516,7 +554,7 @@ export default function Editor({
 
   const kept = keptSeconds(activeSpans)
   const playheadTime = showingSticker && stickerDur > 0
-    ? sourceTimeAt(activeSpans, (stickerOut / stickerDur) * kept)
+    ? sourceTimeAt(activeSpans, (mode === 'custom' && boomerang ? 1 - Math.abs(1 - 2 * stickerOut / stickerDur) : stickerOut / stickerDur) * kept)
     : currentTime
 
   // Editor keys. Skipped while typing, and space is left to a focused button.
@@ -553,10 +591,49 @@ export default function Editor({
   }, [isImage])
 
   // Sticker seconds, not source: sped up, the same cuts play shorter. WhatsApp's cap is
-  // on the sticker, so up to cap × speed seconds of source may be kept.
-  const outDur = keptSeconds(spans) / speed
+  // on the sticker, so up to cap × outRate seconds of source may be kept.
+  const outDur = keptSeconds(spans) / outRate
   const tooLong = outDur > MAX_STICKER_SEC + 0.01
-  const maxSpan = Math.min(MAX_STICKER_SEC * speed, duration)
+  const maxSpan = Math.min(MAX_STICKER_SEC * outRate, duration)
+  const rateNote = [speed !== 1 && `at ${speed}×`, boomerang && 'there and back'].filter(Boolean).join(', ')
+  // Slowing down or doubling back lowers the source cap: trim to it.
+  const changeRate = (v: number, back: boolean): void => {
+    setSpeed(v)
+    setBoomerang(back)
+    setSpans(cur => normalizeSpans(cur, duration, Math.min(MAX_STICKER_SEC * playRate(v, back), duration)))
+  }
+  const faster = speed < 1 ? 1 : 1.5
+
+  const chooseMoment = (start: number, end: number | null): void => {
+    if (mode === 'custom') {
+      setSpans(normalizeSpans([{ start, end: end ?? start + maxSpan }], duration, maxSpan))
+      setShowSource(true)
+      return
+    }
+    userPicked.current = true
+    wantLen.current = end == null ? null : end - start
+    setPresetStart(start)
+    if (end != null) setPresetLen(end - start)
+    setPresetTick(t => t + 1)
+  }
+
+  const chooseBackground = (next: Background): void => {
+    const el = isImage ? imageRef.current : videoRef.current
+    if (next === 'key' && el) {
+      // Start from the colour around the edge of what the sticker shows.
+      const c = document.createElement('canvas')
+      c.width = c.height = 96
+      const ctx = c.getContext('2d')
+      const r = pad ? { x: 0, y: 0, w: meta.width, h: meta.height } : crop
+      try {
+        ctx!.drawImage(el, r.x, r.y, r.w, r.h, 0, 0, 96, 96)
+        setKeyColor(edgeColor(ctx!.getImageData(0, 0, 96, 96).data, 96, 96))
+      } catch { /* nothing decoded yet: the colour can still be picked by hand */ }
+    }
+    setBg(next)
+  }
+  // What the stage shows behind the picture, in any mode.
+  const clear = mode === 'custom' ? bg !== 'solid' : alphaSource
 
   const onSpansChange = (next: Span[]): void => {
     setSpans(next.length ? next : [{ start: 0, end: Math.min(MAX_STICKER_SEC, duration) }])
@@ -565,6 +642,8 @@ export default function Editor({
   const onPresetWindow = (next: Span[]): void => {
     const s = next[0]
     if (!s) return
+    userPicked.current = true
+    wantLen.current = null
     setPresetStart(Math.max(0, Math.min(s.start, duration - presetLen)))
   }
 
@@ -580,7 +659,7 @@ export default function Editor({
   // start — or just seam `only`. Cuts may grow the sticker (reported), the loop only
   // trims. Presets hand over to Custom, where cuts can move.
   const spansKey = JSON.stringify(spans)
-  const seamReqKey = JSON.stringify({ s: spans, c: pad ? null : crop, b: border, p: pad, f: fps, v: speed })
+  const seamReqKey = JSON.stringify({ s: spans, c: pad ? null : crop, b: border, p: pad, f: fps, v: speed, m: boomerang })
   const smoothSeams = async (only?: number): Promise<void> => {
     // A preset encode is abandoned anyway when this hands over to Custom (pickMode stops it).
     if (isImage || smoothing || (busy && mode === 'custom')) return
@@ -640,6 +719,7 @@ export default function Editor({
     : []
   const warnings = (note ?? live)?.warnings ?? []
 
+  const keying = mode === 'custom' && bg === 'key' && !showingSticker
   const primary = fresh
     ? { label: replaceAt != null ? 'Replace in pack' : 'Add to pack', onClick: () => void addToPack(), disabled: !!busy || committing }
     : mode === 'custom'
@@ -680,11 +760,12 @@ export default function Editor({
               <button className={`seg-btn ${showSource ? 'active' : ''}`} onClick={() => setShowSource(true)}>Source</button>
             </div>
           )}
-          <div className="stage-outer" style={{ position: 'relative', ...(!showingSticker && mode === 'custom' && border ? { background: '#ffffff', padding: '5.08%' } : {}) }}>
-            <div className="stage">
+          <div className="stage-outer" style={{ position: 'relative', ...(!showingSticker && mode === 'custom' && border ? { background: clear ? undefined : '#ffffff', padding: '5.08%' } : {}) }}>
+            <div className={`stage ${clear ? 'stage-clear' : ''}`}>
               {isImage
-                ? <img className="crop-full" src={videoUrl(file.id)} alt={file.originalName} />
-                : <video ref={videoRef} className="crop-full" src={videoUrl(file.id)} muted playsInline loop autoPlay />}
+                ? <img ref={imageRef} style={keying ? { opacity: 0 } : undefined} className="crop-full" src={videoUrl(file.id)} alt={file.originalName} />
+                : <video ref={videoRef} style={keying ? { opacity: 0 } : undefined} className="crop-full" src={videoUrl(file.id)} muted playsInline loop autoPlay />}
+              {keying && <KeyPreview source={isImage ? imageRef : videoRef} color={keyColor} similarity={keySim} />}
               {mode === 'custom' && !pad && !showingSticker && (
                 <CropBox meta={meta} crop={crop} onChange={setCrop} overlay={caption?.url ?? null} border={border} />
               )}
@@ -730,7 +811,7 @@ export default function Editor({
                 className={`btn btn-ghost btn-sm ${border ? 'active' : ''}`}
                 onClick={() => setBorder(!border)}
                 title="Insets content so WhatsApp's rounded corners don't clip edge text"
-              >White border</button>
+              >{clear ? 'Inset' : 'White border'}</button>
             </div>
           )}
         </section>
@@ -762,11 +843,32 @@ export default function Editor({
               )}
               <button
                 className="btn btn-ghost btn-sm tl-loop-btn"
-                disabled={smoothing || (!!busy && mode === 'custom')}
+                disabled={smoothing || (!!busy && mode === 'custom') || (mode === 'custom' && boomerang && spans.length < 2)}
                 onClick={() => void smoothSeams()}
                 title="Move each cut, and the loop back to the start, to where the footage joins most smoothly. The loop only trims; cuts may lengthen the sticker a little."
               >{smoothing ? 'Checking seams…' : <><Icon name="loop" /> Smooth seams</>}</button>
             </div>
+            {moments.length > 0 && (
+              <div className="moments">
+                <span className="ctl-label">Best moments</span>
+                {moments.map((m, i) => {
+                  const w = activeSpans[0]
+                  const on = activeSpans.length === 1 && Math.abs(w.start - m.start) < 0.06 && w.end <= m.end + 0.06
+                  return (
+                    <button
+                      key={m.start}
+                      className={`btn btn-ghost btn-sm ${on ? 'active' : ''}`}
+                      aria-pressed={on}
+                      disabled={!!busy && mode === 'custom'}
+                      onClick={() => chooseMoment(m.start, m.end)}
+                    >{i === 0 && <Icon name="star" />} {clock(m.start, duration >= 60)}{m.loops ? ' · loops' : ''}</button>
+                  )
+                })}
+                {moments.every(m => m.start > 0.1) && (
+                  <button className="btn btn-ghost btn-sm" disabled={!!busy && mode === 'custom'} onClick={() => chooseMoment(0, null)}>From the start</button>
+                )}
+              </div>
+            )}
             {mode === 'custom' ? (
               <Timeline
                 duration={duration}
@@ -777,7 +879,8 @@ export default function Editor({
                 currentTime={playheadTime}
                 playhead={showingSticker ? 'sticker' : 'source'}
                 seams={seamMarkers}
-                speed={speed}
+                rate={outRate}
+                rateNote={rateNote}
                 onChange={onSpansChange}
                 onSeek={seekPreview}
                 onSeekEnd={endScrub}
@@ -835,7 +938,7 @@ export default function Editor({
                 ? TOUCH
                   ? <>Drag a cut’s handles to trim, its body to move · tap or drag the ruler to scrub{spans.length > 1 ? ' · ✕ removes a cut' : ''}</>
                   : <>Drag a cut’s handles to trim, its body to move · click or drag the ruler to scrub · space play · ←/→ frame · I/O set in/out · C cut · ⌘/Ctrl-Z undo{spans.length > 1 ? ' · ✕ removes a cut' : ''} · ⌘/Ctrl-scroll to zoom</>
-                : <>Slide the window to pick the moment — it re-encodes when you let go. The length is whatever fits at {presetFps(mode)}fps.{TOUCH ? '' : ' Space play · ←/→ frame.'}</>}
+                : <>Slide the window to pick another moment — it re-encodes when you let go. The length is whatever fits at {presetFps(mode)}fps.{TOUCH ? '' : ' Space play · ←/→ frame.'}</>}
             </p>
           </section>
         )}
@@ -914,17 +1017,61 @@ export default function Editor({
                     key={v}
                     className={`seg-btn ${speed === v ? 'active' : ''}`}
                     disabled={!!busy}
-                    onClick={() => {
-                      setSpeed(v)
-                      // Slowing down lowers the source cap (cap × speed): trim to it.
-                      setSpans(cur => normalizeSpans(cur, duration, Math.min(MAX_STICKER_SEC * v, duration)))
-                    }}
+                    onClick={() => changeRate(v, boomerang)}
                   >{v}×</button>
                 ))}
               </div>
               <span className="fps-note">
-                Plays the moment faster: fewer frames to store, so it stays sharp at full frame rate
-                {speed > 1 ? ` · ${keptSeconds(spans).toFixed(1)}s of clip → ${outDur.toFixed(1)}s sticker` : ''}.
+                {speed < 1
+                  ? `Slow motion: every frame of the clip stays on screen longer, so the sticker runs at ${fps}fps`
+                  : 'Plays the moment faster: fewer frames to store, so it stays sharp at full frame rate'}
+                {speed !== 1 ? ` · ${keptSeconds(spans).toFixed(1)}s of clip → ${outDur.toFixed(1)}s sticker` : ''}.
+              </span>
+            </div>
+          )}
+
+          {mode === 'custom' && !isImage && (
+            <div className="fps-row">
+              <span className="ctl-label">Playback</span>
+              <div className="seg">
+                {[false, true].map(back => (
+                  <button key={String(back)} className={`seg-btn ${boomerang === back ? 'active' : ''}`} disabled={!!busy} onClick={() => changeRate(speed, back)}>
+                    {back ? 'Boomerang' : 'Forward'}
+                  </button>
+                ))}
+              </div>
+              <span className="fps-note">
+                {boomerang
+                  ? 'Plays forward, then backward, so it always loops smoothly. It takes twice the space, and the preview shows only the forward half until you Generate.'
+                  : 'Boomerang plays the moment forward, then backward, so it always loops smoothly.'}
+              </span>
+            </div>
+          )}
+
+          {mode === 'custom' && (
+            <div className="fps-row">
+              <span className="ctl-label">Background</span>
+              <div className="seg">
+                {([['solid', 'Keep'], ['clear', 'Transparent'], ['key', 'Remove a colour']] as const).map(([v, label]) => (
+                  <button key={v} className={`seg-btn ${bg === v ? 'active' : ''}`} disabled={!!busy} onClick={() => chooseBackground(v)}>{label}</button>
+                ))}
+              </div>
+              {bg === 'key' && (
+                <div className="key-row">
+                  <label>Colour <input type="color" value={keyColor} disabled={!!busy} onChange={e => setKeyColor(e.target.value)} /></label>
+                  <label className="key-strength">Strength
+                    <input type="range" min={0.02} max={0.45} step={0.01} value={keySim} disabled={!!busy} onChange={e => setKeySim(Number(e.target.value))} />
+                  </label>
+                </div>
+              )}
+              <span className="fps-note">
+                {bg === 'key'
+                  ? 'Works on a plain backdrop, like a green screen. The colour goes everywhere it appears, on the subject too.'
+                  : bg === 'clear'
+                    ? pad || alphaSource
+                      ? 'The chat shows through around the picture, instead of black.'
+                      : 'This picture fills the whole square, so there is nothing to see through. Try Fit whole, or Remove a colour.'
+                    : 'The picture as it is, with black where it doesn’t fill the square.'}
               </span>
             </div>
           )}
@@ -942,7 +1089,7 @@ export default function Editor({
                     <span>Won’t fit even at {est.fps ?? fps}fps — about {(est.maxSeconds ?? 0).toFixed(1)}s fits at this framing{pad ? '' : ' (try Fit whole)'}.</span>
                     <span className="est-actions">
                       {speed < 1.5 && (
-                        <button className="btn btn-sm" onClick={() => setSpeed(1.5)}>Try 1.5× speed</button>
+                        <button className="btn btn-sm" onClick={() => setSpeed(faster)}>Try {faster}× speed</button>
                       )}
                       {fps > LONG_FPS && choices.includes(LONG_FPS) && (
                         <button className="btn btn-sm" onClick={() => setFps(LONG_FPS)}>Try {LONG_FPS}fps</button>
@@ -958,7 +1105,7 @@ export default function Editor({
                     {' · '}<span className="est-q">{est.quality}</span>
                     {estimating ? ' · updating…' : ''} — Generate to see the real thing
                     {(est.quality === 'soft' || est.quality === 'very soft') && speed < 1.5 && (
-                      <button className="btn btn-sm est-inline" onClick={() => setSpeed(1.5)}>Sharper: 1.5× speed</button>
+                      <button className="btn btn-sm est-inline" onClick={() => setSpeed(faster)}>Sharper: {faster}× speed</button>
                     )}
                   </span>
                 )

@@ -15,6 +15,12 @@ export function capFps(sourceFps: number): number {
 }
 
 /**
+ * Source seconds played per sticker second. A boomerang plays every cut twice, which for
+ * every length rule is the same as running at half speed. Mirrors server/src/budget.ts.
+ */
+export const playRate = (speed: number, boomerang: boolean): number => (boomerang ? speed / 2 : speed)
+
+/**
  * Frame rates the editor offers: the source rate (capped) plus 24/20/15 below it.
  * Never above the source — upsampling a GIF only spends bytes on duplicate frames.
  * 15 is a user choice for length or sharpness; the encoder's own ladder still stops at 24.
@@ -79,6 +85,7 @@ export function specLines(s: StickerSpec): SpecLine[] {
       value: s.ssim === null ? 'n/a' : s.ssim.toFixed(2),
       state: s.ssim === null ? 'warn' : s.ssim >= SSIM_GOOD ? 'ok' : s.ssim >= SSIM_FLOOR ? 'warn' : 'bad',
     },
+    ...(s.alpha ? [{ label: 'background', value: 'transparent', state: 'ok' as const }] : []),
   ]
 }
 
