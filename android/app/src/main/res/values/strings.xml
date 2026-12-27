@@ -30,7 +30,7 @@
     <string name="status_fetching">Fetching files</string>
     <string name="status_fetching_file">Fetching %1$s</string>
     <string name="status_file_count">%1$d of %2$d done</string>
-    <string name="status_ready">%1$d animated stickers ready. Add them to WhatsApp below.</string>
+    <string name="status_ready">%1$d animated stickers ready.</string>
     <string name="status_cancelled">Load cancelled. Nothing was changed on this device.</string>
     <string name="status_checking_whatsapp">Checking with WhatsApp…</string>
 
@@ -44,7 +44,7 @@
     <string name="error_too_few">WhatsApp needs at least 3 stickers — this pack has %1$d. Add more and rebuild.</string>
     <string name="error_write">Couldn\'t save the pack on this device. Check there is free space, then try again.</string>
     <string name="error_file">One or more files came back incomplete. Try again.</string>
-    <string name="error_unknown">Something went wrong while loading. Try again.</string>
+    <string name="error_unknown">The connection kept dropping. Check this device is online, then try again.</string>
     <string name="retry_action">Try again</string>
 
     <!-- pack header -->
@@ -66,13 +66,18 @@
 
     <!-- add to whatsapp -->
     <string name="add_action">Add to WhatsApp</string>
+    <string name="added_action">Added to WhatsApp</string>
+    <string name="update_action">Update pack</string>
+    <string name="add_reason_update">Version %1$s is ready. This phone has version %2$s.</string>
+    <string name="add_reason_added">WhatsApp already has this pack.</string>
+    <string name="add_reason_current">WhatsApp has this pack, and it\'s the latest build.</string>
     <string name="add_reason_loaded">The pack is on this device — one tap sends it to WhatsApp.</string>
     <string name="add_reason_missing">Load a pack to unlock this.</string>
     <string name="add_reason_loading">Hold on — the pack is still coming down.</string>
     <string name="add_reason_failed">The last load failed. Fix it above, then this unlocks.</string>
     <string name="add_reason_no_whatsapp">WhatsApp isn\'t installed on this device.</string>
-    <string name="whatsapp_approved">Approved by WhatsApp</string>
-    <string name="whatsapp_pending">Waiting on WhatsApp approval</string>
+    <string name="whatsapp_added">In WhatsApp</string>
+    <string name="whatsapp_not_added">Not in WhatsApp yet</string>
     <string name="whatsapp_unknown">WhatsApp status unknown</string>
 
     <!-- add to whatsapp results -->

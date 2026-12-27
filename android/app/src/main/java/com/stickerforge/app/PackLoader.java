@@ -4,10 +4,12 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,6 +57,8 @@ final class PackLoader {
     private static final int READ_MS = 30000;
     private static final int MANIFEST_CAP = 1 << 20;
     private static final int EMIT_MS = 60;
+    /** Waits between tries of one file. A phone waking up, or changing network, drops the connection. */
+    private static final int[] RETRY_WAITS_MS = {1000, 2000, 4000};
 
     private final File root;
     private volatile File packDir;
@@ -104,63 +108,82 @@ final class PackLoader {
         manifest = null;
         rawManifest = null;
         items = null;
-        worker.submit(() -> {
-            try {
-                PackManifest parsed = fetchManifest(packCode);
-                if (cancelled) {
-                    notifyCancelled();
-                    return;
-                }
-                downloadAll(parsed);
-            } catch (CancelledSignal signal) {
-                notifyCancelled();
-            } catch (LoadException error) {
-                post(() -> listener.onError(error));
-            } catch (Exception e) {
-                post(() -> listener.onError(translate(e)));
-            } finally {
-                running.set(false);
-            }
+        run(() -> {
+            PackManifest parsed = fetchManifest(packCode);
+            if (cancelled) throw new CancelledSignal();
+            return downloadAll(parsed);
         });
     }
 
-    /** Re-pulls one file; the pack becomes ready again once every item is on disk. */
-    void retryItem(final int position) {
+    /** Carries on after a failure: fetches whatever is still missing, keeping what arrived. */
+    void resume() {
         final List<StickerSlot> slots = items;
-        if (slots == null || rawManifest == null || position < 0 || position >= slots.size()) return;
+        if (slots == null || rawManifest == null) return;
         if (!running.compareAndSet(false, true)) return;
         cancelled = false;
-        worker.submit(() -> {
-            try {
-                StickerSlot slot = slots.get(position);
-                slot.set(StickerSlot.FETCHING, 0);
-                post(() -> {
-                    listener.onItem(position, slot);
-                    listener.onProgress(done(slots), slots.size(), percent(slots), slot.fileName);
-                });
-                try {
-                    download(slots, position, slot);
-                } catch (LoadException error) {
-                    slot.set(StickerSlot.FAILED, 0);
-                    post(() -> {
-                        listener.onItem(position, slot);
-                        listener.onError(error);
-                    });
-                    return;
-                }
+        run(() -> fetchMissing(slots));
+    }
+
+    /**
+     * Shows a pack an earlier run already downloaded, without the network. Null when this
+     * device holds no complete copy of it.
+     */
+    PackManifest restore(String packCode) {
+        if (packCode.isEmpty() || packCode.contains("/") || packCode.contains("..") || isBusy()) return null;
+        File live = new File(root, "stickerforge-" + packCode);
+        try (InputStream in = new FileInputStream(new File(live, "manifest.json"))) {
+            JSONObject json = new JSONObject(body(in));
+            PackManifest parsed = PackManifest.parse(json);
+            List<StickerSlot> slots = slotsOf(parsed);
+            for (StickerSlot slot : slots) {
+                if (!new File(live, slot.fileName).isFile()) return null;
                 slot.set(StickerSlot.READY, 100);
-                post(() -> {
-                    listener.onItem(position, slot);
-                    listener.onProgress(done(slots), slots.size(), percent(slots), null);
-                });
-                finishIfComplete(slots);
-            } catch (CancelledSignal signal) {
-                notifyCancelled();
-            } catch (LoadException error) {
-                post(() -> listener.onError(error));
-            } finally {
-                running.set(false);
             }
+            code = packCode;
+            rawManifest = json;
+            manifest = parsed;
+            items = slots;
+            liveDir = live;
+            packDir = live;
+            return parsed;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The version the host has built, or null if it can't say. Blocks; touches no load state. */
+    static String latestVersion(String packCode) {
+        HttpURLConnection conn = null;
+        try {
+            conn = open(BuildConfig.API_BASE + "/api/pack/" + packCode, CONNECT_MS);
+            if (conn.getResponseCode() != 200) return null;
+            try (InputStream in = conn.getInputStream()) {
+                return PackManifest.parse(new JSONObject(body(in))).version;
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private interface Job {
+        /** Returns what to tell the listener once the loader is idle again. */
+        Runnable call() throws Exception;
+    }
+
+    /** Idle before the last callback goes out, so the screen it draws never reads as busy. */
+    private void run(Job job) {
+        worker.submit(() -> {
+            Runnable end;
+            try {
+                end = job.call();
+            } catch (Exception e) {
+                LoadException error = translate(e);
+                end = cancelled ? () -> listener.onCancelled() : () -> listener.onError(error);
+            }
+            running.set(false);
+            post(end);
         });
     }
 
@@ -177,17 +200,11 @@ final class PackLoader {
 
     // ── steps ────────────────────────────────────────────────────────────
 
-    private PackManifest fetchManifest(String packCode) throws LoadException {
+    private PackManifest fetchManifest(String packCode) throws IOException, LoadException {
         JSONObject json;
         try {
             json = new JSONObject(readManifest(packCode));
-        } catch (CancelledSignal signal) {
-            throw signal;
-        } catch (LoadException error) {
-            throw error;
-        } catch (IOException e) {
-            throw translate(e);
-        } catch (Exception e) {
+        } catch (JSONException e) {
             throw new LoadException(R.string.error_manifest, LoadException.KIND_MANIFEST);
         }
         PackManifest parsed = PackManifest.parse(json);
@@ -202,12 +219,17 @@ final class PackLoader {
         return parsed;
     }
 
-    private void downloadAll(PackManifest parsed) throws LoadException {
-        final List<StickerSlot> slots = new ArrayList<>();
+    private static List<StickerSlot> slotsOf(PackManifest parsed) {
+        List<StickerSlot> slots = new ArrayList<>();
         slots.add(new StickerSlot(parsed.trayImageFile, new String[0]));
         for (PackManifest.Entry entry : parsed.entries) {
             slots.add(new StickerSlot(entry.imageFile, entry.emojis));
         }
+        return slots;
+    }
+
+    private Runnable downloadAll(PackManifest parsed) throws LoadException {
+        final List<StickerSlot> slots = slotsOf(parsed);
         items = slots;
         if (!PackFolders.delete(packDir)) {
             throw new LoadException(R.string.error_write, LoadException.KIND_DISK);
@@ -217,34 +239,65 @@ final class PackLoader {
             for (int i = 0; i < slots.size(); i++) listener.onItem(i, slots.get(i));
             listener.onProgress(0, slots.size(), 0, null);
         });
+        return fetchMissing(slots);
+    }
 
+    private Runnable fetchMissing(List<StickerSlot> slots) throws LoadException {
         for (int i = 0; i < slots.size(); i++) {
             final StickerSlot slot = slots.get(i);
+            if (slot.state == StickerSlot.READY) continue;
             final int position = i;
-            slot.set(StickerSlot.FETCHING, 0);
-            post(() -> {
-                listener.onItem(position, slot);
-                listener.onProgress(done(slots), slots.size(), percent(slots), slot.fileName);
-            });
-            download(slots, position, slot);
+            try {
+                downloadWithRetry(slots, position, slot);
+            } catch (LoadException error) {
+                slot.set(StickerSlot.FAILED, 0);
+                post(() -> listener.onItem(position, slot));
+                throw error;
+            }
             slot.set(StickerSlot.READY, 100);
             post(() -> {
                 listener.onItem(position, slot);
                 listener.onProgress(done(slots), slots.size(), percent(slots), slot.fileName);
             });
         }
-        finishIfComplete(slots);
-    }
-
-    private void finishIfComplete(List<StickerSlot> slots) throws LoadException {
-        if (done(slots) < slots.size()) return;
-        post(() -> listener.onProgress(slots.size(), slots.size(), 100, null));
         writeManifest();
         if (!PackFolders.commit(liveDir)) {
             throw new LoadException(R.string.error_write, LoadException.KIND_DISK);
         }
         packDir = liveDir;
-        post(() -> listener.onDone(manifest, code));
+        final PackManifest finished = manifest;
+        final String finishedCode = code;
+        return () -> listener.onDone(finished, finishedCode);
+    }
+
+    private void downloadWithRetry(List<StickerSlot> slots, final int position, final StickerSlot slot)
+            throws LoadException {
+        for (int attempt = 0; ; attempt++) {
+            slot.set(StickerSlot.FETCHING, 0);
+            post(() -> {
+                listener.onItem(position, slot);
+                listener.onProgress(done(slots), slots.size(), percent(slots), slot.fileName);
+            });
+            try {
+                download(slots, position, slot);
+                return;
+            } catch (LoadException error) {
+                if (!error.mayPass() || attempt == RETRY_WAITS_MS.length) throw error;
+                pause(RETRY_WAITS_MS[attempt]);
+            }
+        }
+    }
+
+    /** Sleeps in short steps so Cancel is answered at once. */
+    private void pause(int ms) {
+        try {
+            for (int left = ms; left > 0; left -= 100) {
+                if (cancelled) throw new CancelledSignal();
+                Thread.sleep(100);
+            }
+        } catch (InterruptedException e) {
+            throw new CancelledSignal();
+        }
     }
 
     private void download(List<StickerSlot> slots, final int position, final StickerSlot slot)
@@ -332,22 +385,24 @@ final class PackLoader {
             conn = open(BuildConfig.API_BASE + "/api/pack/" + packCode, READ_MS);
             connection = conn;
             expectOk(conn.getResponseCode());
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read, total = 0;
             try (InputStream in = conn.getInputStream()) {
-                while ((read = in.read(buffer)) > 0) {
-                    if (cancelled) throw new CancelledSignal();
-                    total += read;
-                    if (total > MANIFEST_CAP) throw new IOException("manifest too large");
-                    out.write(buffer, 0, read);
-                }
+                return body(in);
             }
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         } finally {
             connection = null;
             if (conn != null) conn.disconnect();
         }
+    }
+
+    private static String body(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = in.read(buffer)) > 0) {
+            if (out.size() + read > MANIFEST_CAP) throw new IOException("manifest too large");
+            out.write(buffer, 0, read);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private String endpoint() {
@@ -413,10 +468,6 @@ final class PackLoader {
 
     private static void deleteIfExists(File file) {
         if (file.exists() && !file.delete()) file.deleteOnExit();
-    }
-
-    private void notifyCancelled() {
-        post(() -> listener.onCancelled());
     }
 
     private void post(Runnable action) {

@@ -24,6 +24,12 @@ final class LoadException extends Exception {
         this.args = args;
     }
 
+    /** Worth another try by itself: the connection failed, not the pack, the code or the disk. */
+    boolean mayPass() {
+        return kind == KIND_UNREACHABLE || kind == KIND_TIMEOUT || kind == KIND_SERVER
+                || kind == KIND_INCOMPLETE || kind == KIND_UNKNOWN;
+    }
+
     static LoadException wrap(int messageRes, int kind, Throwable cause, Object... args) {
         LoadException error = new LoadException(messageRes, kind, args);
         error.initCause(cause);

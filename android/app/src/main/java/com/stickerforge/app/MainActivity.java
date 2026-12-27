@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.text.format.Formatter;
 import android.os.Bundle;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -77,6 +78,10 @@ public class MainActivity extends AppCompatActivity
     // because nothing on disk is replaced until the new manifest is written.
     private boolean deliveredPack;
     private boolean whatsappInstalled;
+    private boolean added;
+    private String loadedCode;
+    // What the host has built; null until it answers.
+    private String latestVersion;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -104,7 +109,19 @@ public class MainActivity extends AppCompatActivity
             else startLoad();
         });
         findViewById(R.id.retryBtn).setOnClickListener(v -> startLoad());
-        addBtn.setOnClickListener(v -> addToWhatsApp());
+        addBtn.setOnClickListener(v -> {
+            if (updateAvailable()) {
+                codeInput.setText(loadedCode);
+                startLoad();
+            } else addToWhatsApp();
+        });
+
+        String lastCode = prefs.getString(PREF_CODE, "");
+        PackManifest held = loader.restore(lastCode);
+        if (held != null) {
+            onManifest(held, lastCode);
+            onDone(held, lastCode);
+        }
 
         handleDeepLink(getIntent());
         handleShare(getIntent());
@@ -116,6 +133,8 @@ public class MainActivity extends AppCompatActivity
         whatsappInstalled = WhitelistCheck.isWhatsAppConsumerAppInstalled(getPackageManager())
                 || WhitelistCheck.isWhatsAppSmbAppInstalled(getPackageManager());
         refreshChrome();
+        // The pack may have been removed in WhatsApp, or rebuilt on the host, meanwhile.
+        if (ready && !loader.isBusy()) checkPackStatus();
     }
 
     @Override
@@ -181,6 +200,7 @@ public class MainActivity extends AppCompatActivity
         String code = currentCode();
         if (code == null) return;
         ready = false;
+        latestVersion = null;
         errorRow.setVisibility(View.GONE);
         progressRow.setVisibility(View.VISIBLE);
         overallBar.setProgress(0);
@@ -205,6 +225,8 @@ public class MainActivity extends AppCompatActivity
     @Override
     public void onManifest(PackManifest parsed, String code) {
         manifest = parsed;
+        loadedCode = code;
+        added = false;
         deliveredPack = false;
         items = loader.items();
         stickerTotal = parsed.entries.size();
@@ -278,7 +300,10 @@ public class MainActivity extends AppCompatActivity
         bindTray(items.get(PackLoader.TRAY));
         adapter.setItems(items);
         refreshChrome();
-        checkWhatsAppStatus(finished.identifier);
+        whatsappChip.setVisibility(View.VISIBLE);
+        whatsappChip.setText(R.string.status_checking_whatsapp);
+        setChip(R.drawable.chip_diecut, R.color.sf_muted);
+        checkPackStatus();
     }
 
     @Override
@@ -318,11 +343,11 @@ public class MainActivity extends AppCompatActivity
 
     // ── StickerAdapter.Callback ──────────────────────────────────────────
 
-    /** A tile is its own unit of progress: tap a failed one to re-pull just that file. */
+    /** A tile is its own unit of progress: tap a failed one to fetch what is missing. */
     @Override
     public void onSlotClicked(int loaderPosition, StickerSlot slot) {
         if (slot.state == StickerSlot.FAILED) {
-            retrySlot(loaderPosition);
+            resumeLoad();
             return;
         }
         File file = new File(loader.packDir(), slot.fileName);
@@ -350,7 +375,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     /** The pack is only addable again once every item is back on disk. */
-    private void retrySlot(int loaderPosition) {
+    private void resumeLoad() {
         if (loader.isBusy()) return;
         ready = false;
         errorRow.setVisibility(View.GONE);
@@ -359,50 +384,68 @@ public class MainActivity extends AppCompatActivity
         statusText.setTextColor(color(R.color.sf_ink));
         statusText.setText(R.string.status_fetching);
         whatsappChip.setVisibility(View.GONE);
-        loader.retryItem(loaderPosition);
+        loader.resume();
         refreshChrome();
     }
 
     // ── chrome ───────────────────────────────────────────────────────────
 
+    private boolean updateAvailable() {
+        return ready && manifest != null && latestVersion != null && !latestVersion.equals(manifest.version);
+    }
+
     private void refreshChrome() {
         boolean busy = loader.isBusy();
+        // A phone that falls asleep mid-load loses its connection.
+        if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         loadBtn.setText(busy ? R.string.cancel_action
                 : (manifest == null ? R.string.load_action : R.string.reload_action));
-        addBtn.setEnabled(!busy && whatsappInstalled && ready);
+        boolean update = !busy && updateAvailable();
+        addBtn.setEnabled(update || (!busy && whatsappInstalled && ready && !added));
+        addBtn.setText(update ? R.string.update_action : (added ? R.string.added_action : R.string.add_action));
         if (busy) addReason.setText(R.string.add_reason_loading);
+        else if (update) addReason.setText(getString(R.string.add_reason_update, latestVersion, manifest.version));
         else if (!whatsappInstalled) addReason.setText(R.string.add_reason_no_whatsapp);
-        else if (ready) addReason.setText(R.string.add_reason_loaded);
+        else if (ready && added) {
+            addReason.setText(latestVersion == null ? R.string.add_reason_added : R.string.add_reason_current);
+        } else if (ready) addReason.setText(R.string.add_reason_loaded);
         else addReason.setText(manifest == null ? R.string.add_reason_missing : R.string.add_reason_failed);
     }
 
-    private void checkWhatsAppStatus(String identifier) {
-        whatsappChip.setVisibility(View.VISIBLE);
-        whatsappChip.setText(R.string.status_checking_whatsapp);
-        setChip(R.drawable.chip_diecut, R.color.sf_muted);
+    /** Asks WhatsApp whether it holds this pack, and the host whether it has a newer build. */
+    private void checkPackStatus() {
+        final PackManifest asked = manifest;
+        final String code = loadedCode;
         new Thread(() -> {
-            final boolean approved = WhitelistCheck.isWhitelisted(this, identifier);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (approved) setChipApproved();
-                else showWhatsAppWaitingChip();
+            final boolean inWhatsApp = WhitelistCheck.isWhitelisted(this, asked.identifier);
+            onUiFor(asked, () -> showAdded(inWhatsApp));
+            final String latest = PackLoader.latestVersion(code);
+            onUiFor(asked, () -> {
+                latestVersion = latest;
+                refreshChrome();
             });
         }).start();
+    }
+
+    /** Runs on the main thread, unless the screen has moved on to another load by then. */
+    private void onUiFor(PackManifest asked, Runnable action) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed() && manifest == asked && !loader.isBusy()) action.run();
+        });
+    }
+
+    private void showAdded(boolean inWhatsApp) {
+        added = inWhatsApp;
+        whatsappChip.setText(inWhatsApp ? R.string.whatsapp_added : R.string.whatsapp_not_added);
+        if (inWhatsApp) setChip(R.drawable.chip_green, R.color.sf_green_text);
+        else setChip(R.drawable.chip_amber, R.color.sf_amber_text);
+        refreshChrome();
     }
 
     private void setChip(int background, int textColor) {
         whatsappChip.setBackgroundResource(background);
         whatsappChip.setTextColor(color(textColor));
-    }
-
-    private void setChipApproved() {
-        whatsappChip.setText(R.string.whatsapp_approved);
-        setChip(R.drawable.chip_green, R.color.sf_green_text);
-    }
-
-    private void showWhatsAppWaitingChip() {
-        whatsappChip.setText(R.string.whatsapp_pending);
-        setChip(R.drawable.chip_amber, R.color.sf_amber_text);
     }
 
     // ── hand off to WhatsApp ─────────────────────────────────────────────
@@ -455,14 +498,7 @@ public class MainActivity extends AppCompatActivity
         statusText.setTextColor(color(added ? R.color.sf_green_text : R.color.sf_amber_text));
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         whatsappChip.setVisibility(View.VISIBLE);
-        if (added) {
-            ready = true;
-            deliveredPack = true;
-            setChipApproved();
-        } else if (!dismissed) {
-            showWhatsAppWaitingChip();
-        }
-        refreshChrome();
+        showAdded(added);
     }
 
     // ── deep link: stickerforge://pack/<code>, from the install QR ───────
