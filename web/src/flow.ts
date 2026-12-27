@@ -10,6 +10,8 @@ export interface FlowState {
   packs: PackSummary[]
   /** False until the first packs fetch lands — home shows placeholders, not "no packs". */
   packsLoaded: boolean
+  /** The last packs fetch failed. With nothing loaded yet, screens offer a retry. */
+  packsFailed: boolean
   /**
    * Every uploaded source, cached. null = not fetched yet. Opening a pack derives its
    * shelf from this at once, so the shelf and the sheet appear together instead of the
@@ -32,6 +34,7 @@ export interface FlowState {
 
 export type Action =
   | { type: 'setPacks'; packs: PackSummary[] }
+  | { type: 'packsFetch'; failed: boolean }
   | { type: 'setFiles'; files: FileRecord[] }
   | { type: 'openPack'; code: string }
   | { type: 'closePack' }
@@ -62,7 +65,10 @@ const drop = <T,>(obj: Record<string, T>, key: string): Record<string, T> => {
 export function reducer(s: FlowState, a: Action): FlowState {
   switch (a.type) {
     case 'setPacks':
-      return { ...s, packs: a.packs, packsLoaded: true }
+      return { ...s, packs: a.packs, packsLoaded: true, packsFailed: false }
+    case 'packsFetch':
+      // Packs already on screen stay: a dropped connection is not an empty account.
+      return { ...s, packsFailed: a.failed }
     case 'setFiles':
       return { ...s, files: a.files }
     case 'openPack': {
@@ -160,6 +166,7 @@ export const initialState = (at: Location = { route: 'packs', code: null }): Flo
   activeCode: at.route === 'pack' ? at.code : null,
   packs: [],
   packsLoaded: false,
+  packsFailed: false,
   files: null,
   // Opened straight onto a pack (reload, shared link): its shelf is still to be fetched.
   shelfLoading: at.route === 'pack',

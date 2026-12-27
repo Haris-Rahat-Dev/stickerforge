@@ -68,6 +68,8 @@ public class StickerContentProvider extends ContentProvider {
         if (!authority.startsWith(Objects.requireNonNull(getContext()).getPackageName())) {
             throw new IllegalStateException("authority must start with package name");
         }
+        // First code to run in the process, so no download can be under way yet.
+        PackFolders.recover(root());
         MATCHER.addURI(authority, METADATA, METADATA_CODE);
         MATCHER.addURI(authority, METADATA + "/*", METADATA_CODE_FOR_SINGLE_PACK);
         MATCHER.addURI(authority, STICKERS + "/*", STICKERS_CODE);
@@ -98,17 +100,21 @@ public class StickerContentProvider extends ContentProvider {
     /** Manifest for one identifier; a bare folder name only, so a URI can't walk out of root. */
     private JSONObject manifestFor(String identifier) {
         if (identifier == null || identifier.isEmpty() || identifier.contains("/") || identifier.contains("..")) return null;
-        return readManifest(new File(root(), identifier));
+        synchronized (PackFolders.class) {
+            return readManifest(new File(root(), identifier));
+        }
     }
 
     private List<JSONObject> allManifests() {
         List<JSONObject> out = new ArrayList<>();
-        File[] dirs = root().listFiles(File::isDirectory);
-        if (dirs == null) return out;
-        Arrays.sort(dirs);
-        for (File dir : dirs) {
-            JSONObject m = readManifest(dir);
-            if (m != null) out.add(m);
+        synchronized (PackFolders.class) {
+            File[] dirs = root().listFiles(File::isDirectory);
+            if (dirs == null) return out;
+            Arrays.sort(dirs);
+            for (File dir : dirs) {
+                JSONObject m = readManifest(dir);
+                if (m != null) out.add(m);
+            }
         }
         return out;
     }
@@ -187,6 +193,13 @@ public class StickerContentProvider extends ContentProvider {
         final String identifier = seg.get(1);
         final String fileName = seg.get(2);
 
+        // One lock with PackFolders.commit: the file opened belongs to the manifest that lists it.
+        synchronized (PackFolders.class) {
+            return openListed(identifier, fileName);
+        }
+    }
+
+    private AssetFileDescriptor openListed(String identifier, String fileName) throws FileNotFoundException {
         JSONObject manifest = manifestFor(identifier);
         if (manifest == null) {
             throw new FileNotFoundException("Unknown pack: " + identifier);

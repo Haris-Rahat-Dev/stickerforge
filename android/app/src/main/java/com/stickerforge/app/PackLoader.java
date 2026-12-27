@@ -27,8 +27,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Pulls a built pack from the StickerForge server into filesDir/stickers/&lt;identifier&gt;/,
  * which is exactly where StickerContentProvider reads. Each pack has its own folder, so
- * loading one never touches another WhatsApp already holds. manifest.json is written
- * last, so WhatsApp never sees a half-downloaded pack. Every callback arrives on the main thread.
+ * loading one never touches another WhatsApp already holds. Files collect in a staging
+ * folder that replaces the live one only when complete (see PackFolders), so an update that
+ * fails or is cancelled never mixes new stickers into the pack WhatsApp has. Every callback
+ * arrives on the main thread.
  */
 final class PackLoader {
 
@@ -56,6 +58,7 @@ final class PackLoader {
 
     private final File root;
     private volatile File packDir;
+    private volatile File liveDir;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean();
@@ -78,7 +81,7 @@ final class PackLoader {
         this.listener = listener;
     }
 
-    /** Folder of the pack currently loaded (or loading). */
+    /** Folder holding the current pack's files: staging while it loads, live once it is done. */
     File packDir() {
         return packDir;
     }
@@ -194,7 +197,8 @@ final class PackLoader {
         }
         rawManifest = json;
         manifest = parsed;
-        packDir = new File(root, parsed.identifier);
+        liveDir = new File(root, parsed.identifier);
+        packDir = PackFolders.staging(liveDir);
         return parsed;
     }
 
@@ -205,7 +209,9 @@ final class PackLoader {
             slots.add(new StickerSlot(entry.imageFile, entry.emojis));
         }
         items = slots;
-        clearPartFiles();
+        if (!PackFolders.delete(packDir)) {
+            throw new LoadException(R.string.error_write, LoadException.KIND_DISK);
+        }
         post(() -> {
             listener.onManifest(parsed, code);
             for (int i = 0; i < slots.size(); i++) listener.onItem(i, slots.get(i));
@@ -234,6 +240,10 @@ final class PackLoader {
         if (done(slots) < slots.size()) return;
         post(() -> listener.onProgress(slots.size(), slots.size(), 100, null));
         writeManifest();
+        if (!PackFolders.commit(liveDir)) {
+            throw new LoadException(R.string.error_write, LoadException.KIND_DISK);
+        }
+        packDir = liveDir;
         post(() -> listener.onDone(manifest, code));
     }
 
@@ -399,12 +409,6 @@ final class PackLoader {
         if (!packDir.isDirectory() && !packDir.mkdirs()) {
             throw new LoadException(R.string.error_write, LoadException.KIND_DISK);
         }
-    }
-
-    private void clearPartFiles() {
-        File[] files = packDir.listFiles();
-        if (files == null) return;
-        for (File file : files) if (file.getName().endsWith(".part")) deleteIfExists(file);
     }
 
     private static void deleteIfExists(File file) {

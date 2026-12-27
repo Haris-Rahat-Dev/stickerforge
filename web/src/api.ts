@@ -34,13 +34,13 @@ export function uploadFile(file: File, onProgress?: (p: number) => void): Promis
 }
 
 export async function listFiles(): Promise<FileRecord[]> {
-  const res = await apiFetch(`${BASE}/api/files`)
-  if (!res.ok) return []
-  return res.json()
+  return packJson('/api/files', 'GET')
 }
 
 export async function deleteFile(id: string): Promise<void> {
-  await apiFetch(`${BASE}/api/file/${id}`, { method: 'DELETE' })
+  const res = await apiFetch(`${BASE}/api/file/${id}`, { method: 'DELETE' })
+  // Already gone is what was asked for.
+  if (!res.ok && res.status !== 404) throw new Error('Could not discard the upload')
 }
 
 // ponytail: <img>/<video> cannot send Authorization — append ?token= from the
@@ -151,8 +151,9 @@ async function packJson<T>(url: string, method: string, body?: unknown): Promise
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined
   })
-  const json = await res.json()
-  if (!res.ok) throw new Error(json.error || `${method} ${url} failed`)
+  // A proxy in front of a stopped server answers with HTML or nothing at all.
+  const json = await res.json().catch(() => null)
+  if (!res.ok || json === null) throw new Error(json?.error || `The server didn’t answer properly (${res.status})`)
   return json
 }
 
@@ -280,8 +281,7 @@ export async function setStickerEmojis(jobId: string, emojis: string[]): Promise
   return res.json()
 }
 
-export const listStickers = (): Promise<StickerView[]> =>
-  apiFetch(`${BASE}/api/stickers`).then(r => r.json())
+export const listStickers = (): Promise<StickerView[]> => packJson('/api/stickers', 'GET')
 
 /** A failed/cancelled encode. `fitSeconds` is set when it failed only on the byte budget. */
 export class EncodeError extends Error {

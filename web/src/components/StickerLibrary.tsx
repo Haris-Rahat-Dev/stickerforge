@@ -6,6 +6,7 @@ import { stickerDownloadUrl } from '../api.js'
 import type { StickerView } from '../types.js'
 import { matchesQuery, displayName } from '../flow.js'
 import { Icon } from '../icons.jsx'
+import LoadFailed from './LoadFailed.jsx'
 
 export { matchesQuery }
 
@@ -16,9 +17,14 @@ export default function StickerLibrary({
   onDelete,
   onSetEmojis,
   loading = false,
+  failed = false,
+  onRetry,
 }: {
   stickers: StickerView[]
   loading?: boolean
+  /** Nothing loaded and the fetch failed: offer a retry instead of placeholders. */
+  failed?: boolean
+  onRetry: () => void
   packsByJob: Record<string, string[]>   // jobId → names of packs containing it
   onBack: () => void
   onDelete: (s: StickerView) => void
@@ -45,7 +51,9 @@ export default function StickerLibrary({
         )}
       </div>
 
-      {loading && (
+      {loading && failed && <LoadFailed what="stickers" onRetry={onRetry} />}
+
+      {loading && !failed && (
         <div className="grid" aria-busy="true">
           {[0, 1, 2, 3, 4, 5].map(i => (
             <div key={i} className="card skel-card">

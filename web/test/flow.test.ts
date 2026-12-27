@@ -27,6 +27,18 @@ test('starts on the packs route', () => {
   assert.equal(initialState().route, 'packs')
 })
 
+test('a failed fetch keeps the packs on screen and never reads as "no packs"', () => {
+  const first = reducer(base(), { type: 'packsFetch', failed: true })
+  assert.equal(first.packsLoaded, false)
+  assert.equal(first.packsFailed, true)
+
+  const loaded = reducer(first, { type: 'setPacks', packs: [pack('abc')] })
+  assert.equal(loaded.packsFailed, false)
+  const later = reducer(loaded, { type: 'packsFetch', failed: true })
+  assert.deepEqual(later.packs.map(p => p.code), ['abc'])
+  assert.equal(later.packsLoaded, true)
+})
+
 test('opening a pack switches route and active code', () => {
   const s = reducer(base({ packs: [pack('abc')] }), { type: 'openPack', code: 'abc' })
   assert.equal(s.route, 'pack')

@@ -274,6 +274,9 @@ public class MainActivity extends AppCompatActivity
         progressRow.setVisibility(View.GONE);
         errorRow.setVisibility(View.GONE);
         gridCount.setText(getString(R.string.grid_count, stickerTotal, stickerTotal));
+        // The files just moved from staging to the live folder: point every picture there.
+        bindTray(items.get(PackLoader.TRAY));
+        adapter.setItems(items);
         refreshChrome();
         checkWhatsAppStatus(finished.identifier);
     }

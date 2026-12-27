@@ -1,5 +1,6 @@
 import type { PackSummary } from '../api.js'
 import { Icon } from '../icons.jsx'
+import LoadFailed from './LoadFailed.jsx'
 
 export default function PacksHome({
   packs,
@@ -10,10 +11,15 @@ export default function PacksHome({
   onOpenStickers,
   onLinkPhone,
   loading = false,
+  failed = false,
+  onRetry,
 }: {
   packs: PackSummary[]
   /** First fetch still in flight: placeholders, never a false "no packs". */
   loading?: boolean
+  /** Nothing loaded and the fetch failed: offer a retry instead of placeholders. */
+  failed?: boolean
+  onRetry: () => void
   onOpen: (code: string) => void
   onNew: () => void
   onRename: (code: string) => void
@@ -21,6 +27,7 @@ export default function PacksHome({
   onOpenStickers?: () => void
   onLinkPhone?: () => void
 }) {
+  if (loading && failed) return <main className="content"><LoadFailed what="packs" onRetry={onRetry} /></main>
   if (loading) {
     return (
       <main className="content" aria-busy="true">

@@ -26,6 +26,7 @@ import PackCanvas from './components/PackCanvas.jsx'
 import InstallDrawer from './components/InstallDrawer.jsx'
 import StickerLibrary from './components/StickerLibrary.jsx'
 import StickerPicker from './components/StickerPicker.jsx'
+import LoadFailed from './components/LoadFailed.jsx'
 import LinkPhone from './components/LinkPhone.jsx'
 import { authRequired, signOutUser } from './auth.js'
 import { ask, askText, toast, toastError } from './ui.jsx'
@@ -36,6 +37,7 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, () => initialState(parsePath(window.location.pathname)))
   // null until the library's first fetch lands, so it shows placeholders, not "no stickers".
   const [allStickers, setAllStickers] = useState<StickerView[] | null>(null)
+  const [stickersFailed, setStickersFailed] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
@@ -44,24 +46,53 @@ export default function App() {
   const replaceIndexRef = useRef<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const refreshPacks = async (): Promise<PackSummary[]> => {
-    const packs = await listPacks().catch(() => [])
-    dispatch({ type: 'setPacks', packs })
-    return packs
+  // What is loaded right now, for callbacks that outlive the render they came from.
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const stickersRef = useRef(allStickers)
+  stickersRef.current = allStickers
+
+  // A failed fetch never replaces what is on screen: an empty list would read as "you
+  // have no packs". Several refreshes often fail together, so say it once.
+  const lastNotice = useRef(-Infinity)
+  const refreshFailed = (): void => {
+    if (performance.now() - lastNotice.current < 5000) return
+    lastNotice.current = performance.now()
+    toast('Could not refresh — showing what was loaded last', 'error')
   }
 
-  const refreshStickers = async (): Promise<StickerView[]> => {
-    const stickers = await listStickers().catch(() => [])
-    setAllStickers(stickers)
-    return stickers
+  /** The current packs, or null when they could not be fetched. */
+  const refreshPacks = async (quiet = false): Promise<PackSummary[] | null> => {
+    try {
+      const packs = await listPacks()
+      dispatch({ type: 'setPacks', packs })
+      return packs
+    } catch {
+      dispatch({ type: 'packsFetch', failed: true })
+      if (!quiet && stateRef.current.packsLoaded) refreshFailed()
+      return null
+    }
   }
 
-  // Refresh behind the canvas: it already opened with the cached shelf.
-  const hydrateShelf = async (code: string): Promise<void> => {
-    const [files, packs] = await Promise.all([listFiles().catch(() => [] as FileRecord[]), refreshPacks()])
-    dispatch({ type: 'setFiles', files })
-    const pack = packs.find(p => p.code === code)
-    dispatch({ type: 'setStaged', files: shelfFiles(files, pack?.stickers.map(s => s.fileId) ?? []) })
+  const refreshStickers = async (): Promise<void> => {
+    setStickersFailed(false)
+    try {
+      setAllStickers(await listStickers())
+    } catch {
+      setStickersFailed(true)
+      if (stickersRef.current) refreshFailed()
+    }
+  }
+
+  // Refresh behind the canvas: it already opened with the cached shelf. Whatever could not
+  // be fetched keeps its cached version; a shelf never fetched keeps its placeholders, and
+  // the check below tries again.
+  const hydrateShelf = async (code: string, quiet = false): Promise<void> => {
+    const [fetched, packs] = await Promise.all([listFiles().catch(() => null), refreshPacks(quiet)])
+    if (fetched) dispatch({ type: 'setFiles', files: fetched })
+    else if (!quiet && stateRef.current.packsLoaded) refreshFailed()
+    const pack = (packs ?? stateRef.current.packs).find(p => p.code === code)
+    if (fetched && pack) dispatch({ type: 'setStaged', files: shelfFiles(fetched, pack.stickers.map(s => s.fileId)) })
   }
 
   const openPack = (code: string): void => {
@@ -69,12 +100,14 @@ export default function App() {
     void hydrateShelf(code)
   }
 
-  // Packs and uploads in parallel at start: the canvas then opens complete.
-  useEffect(() => {
+  // Packs and uploads in parallel: the canvas then opens complete.
+  const loadAll = (): void => {
+    dispatch({ type: 'packsFetch', failed: false })
     if (state.route === 'pack' && state.activeCode) { void hydrateShelf(state.activeCode); return }
     void refreshPacks()
     void listFiles().then(files => dispatch({ type: 'setFiles', files })).catch(() => {})
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }
+  useEffect(loadAll, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Clips shared from a linked phone arrive on the server with nothing to announce them:
   // look for new uploads while a pack is open, and whenever the page comes back into view.
@@ -87,7 +120,9 @@ export default function App() {
   useEffect(() => {
     if (!packOpen) return
     const check = async (): Promise<void> => {
-      if (document.visibilityState !== 'visible' || !knownFiles.current || uploadingNow.current) return
+      if (document.visibilityState !== 'visible' || uploadingNow.current) return
+      // The first fetch failed: this is its retry.
+      if (!knownFiles.current) { await hydrateShelf(packOpen, true); return }
       const files = await listFiles().catch(() => null)
       const known = knownFiles.current
       if (!files || !known || uploadingNow.current) return
@@ -163,7 +198,8 @@ export default function App() {
     return next
   }
 
-  const addFiles = async (list: File[]): Promise<void> => {
+  /** `replaceAt`: open the first upload in the editor to replace the sticker in that slot. */
+  const addFiles = async (list: File[], replaceAt: number | null = null): Promise<void> => {
     for (const f of list) {
       const ok = /\.(mp4|mov|webm|mkv|avi|m4v|png|jpe?g|webp|bmp|gif)$/i.test(f.name) || f.type.startsWith('video/') || f.type.startsWith('image/')
       if (!ok) continue
@@ -180,10 +216,9 @@ export default function App() {
         const rec = await uploadFile(f, p => dispatch({ type: 'uploadProgress', key, progress: p }))
         dispatch({ type: 'uploadDone', key })
         dispatch({ type: 'staged', files: [rec] })
-        if (replaceIndexRef.current != null) {
-          const replaceAt = replaceIndexRef.current
-          replaceIndexRef.current = null
+        if (replaceAt != null) {
           setEditorTarget({ file: rec, replaceAt })
+          replaceAt = null
         }
       } catch (err) {
         dispatch({ type: 'uploadDone', key })
@@ -233,31 +268,47 @@ export default function App() {
     }
   }
 
+  // Every way into the picker says what it is for. A cancelled picker reports nothing, so a
+  // Replace left waiting used to claim whatever was added next.
+  const pickFiles = (replaceAt: number | null): void => {
+    replaceIndexRef.current = replaceAt
+    inputRef.current?.click()
+  }
+
   const onReplace = (s: StickerView): void => {
     const pack = activePack(state)
     if (!pack) return
-    replaceIndexRef.current = pack.stickers.findIndex(x => x.jobId === s.jobId)
-    inputRef.current?.click()
+    pickFiles(pack.stickers.findIndex(x => x.jobId === s.jobId))
   }
 
   const onRemove = async (s: StickerView): Promise<void> => {
     const code = state.activeCode
     if (!code) return
-    await mutateMembership(code, ids => ids.filter(id => id !== s.jobId))
+    try {
+      await mutateMembership(code, ids => ids.filter(id => id !== s.jobId))
+    } catch (err) {
+      toastError(err, 'Could not remove the sticker')
+      return
+    }
     await refreshPacks()
   }
 
   const onReorder = async (nextJobIds: string[]): Promise<void> => {
     const code = state.activeCode
     if (!code) return
-    await mutateMembership(code, () => nextJobIds)
+    await mutateMembership(code, () => nextJobIds).catch(err => toastError(err, 'Could not save the new order'))
   }
 
   const onPickExisting = async (jobId: string): Promise<void> => {
     const code = state.activeCode
     if (!code) return
     setPickerOpen(false)
-    await mutateMembership(code, ids => [...ids, jobId])
+    try {
+      await mutateMembership(code, ids => [...ids, jobId])
+    } catch (err) {
+      toastError(err, 'Could not add the sticker')
+      return
+    }
     await refreshPacks()
   }
 
@@ -282,7 +333,12 @@ export default function App() {
   }
 
   const onSetEmojis = async (jobId: string, emojis: string[]): Promise<void> => {
-    await setStickerEmojis(jobId, emojis)
+    try {
+      await setStickerEmojis(jobId, emojis)
+    } catch (err) {
+      toastError(err, 'Could not save the emojis')
+      return
+    }
     await Promise.all([refreshPacks(), refreshStickers()])
   }
 
@@ -425,7 +481,12 @@ export default function App() {
       action: 'Discard',
       danger: true,
     })) return
-    await deleteFile(fileId).catch(() => {})
+    try {
+      await deleteFile(fileId)
+    } catch (err) {
+      toastError(err, 'Could not discard the upload')
+      return
+    }
     dispatch({ type: 'discard', fileId })
   }
 
@@ -467,6 +528,8 @@ export default function App() {
         <PacksHome
           packs={state.packs}
           loading={!state.packsLoaded}
+          failed={state.packsFailed}
+          onRetry={loadAll}
           onOpen={openPack}
           onNew={newPack}
           onRename={renamePackByCode}
@@ -480,6 +543,8 @@ export default function App() {
         <StickerLibrary
           stickers={allStickers ?? []}
           loading={allStickers == null}
+          failed={stickersFailed}
+          onRetry={() => { void refreshStickers(); void refreshPacks() }}
           packsByJob={packsByJob}
           onBack={() => dispatch({ type: 'closePack' })}
           onDelete={onDeleteSticker}
@@ -500,7 +565,7 @@ export default function App() {
           buildError={state.buildError}
           onBack={() => dispatch({ type: 'closePack' })}
           onRename={() => renamePackByCode(active.code)}
-          onAddMedia={() => inputRef.current?.click()}
+          onAddMedia={() => pickFiles(null)}
           onAddExisting={() => setPickerOpen(true)}
           onEditStaged={onEditStaged}
           onDiscardStaged={onDiscardStaged}
@@ -520,9 +585,13 @@ export default function App() {
       )}
 
       {state.route === 'pack' && !active && !state.packsLoaded && (
-        <main className="empty" style={{ cursor: 'default' }}>
-          <div className="empty-box" aria-busy="true">Opening pack…</div>
-        </main>
+        state.packsFailed
+          ? <main className="content"><LoadFailed what="pack" onRetry={loadAll} /></main>
+          : (
+            <main className="empty" style={{ cursor: 'default' }}>
+              <div className="empty-box" aria-busy="true">Opening pack…</div>
+            </main>
+          )
       )}
 
       {state.route === 'pack' && !active && state.packsLoaded && (
@@ -549,6 +618,8 @@ export default function App() {
         <StickerPicker
           stickers={allStickers ?? []}
           loading={allStickers == null}
+          failed={stickersFailed}
+          onRetry={() => void refreshStickers()}
           exclude={active.jobIds}
           onPick={onPickExisting}
           onClose={() => setPickerOpen(false)}
@@ -565,7 +636,8 @@ export default function App() {
         multiple
         hidden
         onChange={e => {
-          if (e.target.files) addFiles([...e.target.files])
+          if (e.target.files) addFiles([...e.target.files], replaceIndexRef.current)
+          replaceIndexRef.current = null
           e.target.value = ''
         }}
       />
