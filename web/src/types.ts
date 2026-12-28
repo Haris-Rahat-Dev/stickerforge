@@ -65,6 +65,10 @@ export interface ConvertSettings {
   transparent?: boolean
   /** Make one background colour see-through. */
   key?: { color: string; similarity: number }
+  /** Images: remove a plain background from the edges inwards and outline the drawing in white. */
+  cutOut?: boolean
+  /** Images: flatten compression noise and tighten blurry lines. */
+  cleanUp?: boolean
 }
 
 export interface ConvertRequest extends ConvertSettings {

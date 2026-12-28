@@ -257,3 +257,24 @@ test('moments, slow motion and boomerang respect the limits on the sticker', asy
   assert.ok(settings.end - settings.start <= 2.5 + 0.01, 'ten sticker seconds, there and back at half speed')
   await json('ivy', 'DELETE', `/api/job/${jobId}`)
 })
+
+test('a drawing can be cut out: suggested, encoded see-through, and private to its owner', async () => {
+  const drawing = path.join(dir, 'drawing.png')
+  execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=white:s=300x300', '-vf', 'drawbox=x=90:y=90:w=120:h=120:color=red:t=fill', '-frames:v', '1', drawing])
+  const fileId = await uploadAs('jon', 'drawing.png')
+  assert.deepEqual(await json('jon', 'GET', `/api/artwork/${fileId}`), { cutOut: true, cleanUp: false })
+  assert.equal(await status('kay', 'GET', `/api/artwork/${fileId}`), 404)
+  const jobId = await encode('jon', fileId, { cutOut: true, cleanUp: true })
+  const job = await json('jon', 'GET', `/api/job/${jobId}`)
+  assert.equal(job.spec.alpha, true)
+  assert.equal(job.settings.cutOut, true, 'Fine-tune reopens with the switches on')
+  assert.equal(job.settings.cleanUp, true)
+  assert.ok(job.trayPath)
+
+  // Clips have neither switch, whatever a request asks for.
+  const clip = await uploadAs('jon', 'clip.mp4')
+  assert.deepEqual(await json('jon', 'GET', `/api/artwork/${clip}`), { cutOut: false, cleanUp: false })
+  const { jobId: clipJob } = await json('jon', 'POST', '/api/convert', { fileId: clip, draft: true, start: 0, end: 1, fps: 15, cutOut: true })
+  assert.equal((await json('jon', 'GET', `/api/job/${clipJob}`)).settings.cutOut, undefined)
+  await json('jon', 'DELETE', `/api/job/${clipJob}`)
+})

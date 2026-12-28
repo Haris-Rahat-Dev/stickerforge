@@ -64,6 +64,13 @@ export async function detectCrop(id: string): Promise<CropRect | null> {
   return res.json()
 }
 
+/** Which of Cut out and Clean up suit this picture. A failed check suggests nothing. */
+export async function suggestArtwork(id: string): Promise<{ cutOut: boolean; cleanUp: boolean }> {
+  const res = await apiFetch(`${BASE}/api/artwork/${id}`)
+  if (!res.ok) return { cutOut: false, cleanUp: false }
+  return res.json()
+}
+
 /** `draft` encodes for review: hidden from the library until it joins a pack. */
 export async function convert(settings: ConvertRequest, draft = false): Promise<string> {
   const res = await apiFetch(`${BASE}/api/convert`, {

@@ -64,6 +64,10 @@ export interface ConvertSettings {
   transparent?: boolean
   /** Make one background colour see-through (implies `transparent`). */
   key?: ColorKey
+  /** Images: remove a plain background from the edges inwards and outline the drawing in white. */
+  cutOut?: boolean
+  /** Images: flatten compression noise and tighten blurry lines. Meant for drawings. */
+  cleanUp?: boolean
 }
 
 export interface ColorKey {

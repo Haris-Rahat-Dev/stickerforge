@@ -66,6 +66,7 @@ server/src/
   convert.ts         shared crop/fit/border filter chain + tray frame extraction
   budget.ts          caps, fps/quality ladder, two-point size curve (planLadder)
   moments.ts         best few windows of a clip (lively + loops back), from the seam fingerprints
+  artwork.ts         Cut out / Clean up for still images, on raw pixels
   webp.ts            ffmpeg frames → img2webp mixed/delta animated WebP
   jobfeed.ts         in-process job event bus (SSE fan-out)
   sticker.ts         derived editability, StickerView, emoji normalization
@@ -107,6 +108,8 @@ Preview **must** match the encode: square crop on the stage, trim loop, white in
 **Boomerang and slow motion** (Custom). A boomerang mirrors the *held frames* before muxing (`boomerangOf`), so ffmpeg never buffers a reversed clip; neither end frame repeats. `playRate(speed, boomerang)` is source seconds per sticker second (half the speed for a boomerang): use it, not `speed`, for every length rule. It has no loop seam to score. Below 1× the fps is capped at `source fps × speed`: asking for more only repeats frames unevenly. The preview shows the forward half only.
 
 **Transparency** (`transparent`, `key` in `ConvertSettings`; `framingFilters()` in `convert.ts`). Sources with an alpha pixel format (PNG, GIF, palette) default to it; everything else stays on black unless asked. Scaling happens on premultiplied alpha, or the hidden colour of see-through pixels bleeds into a halo. "Remove a colour" is ffmpeg's `colorkey`, repeated pixel for pixel in `web/src/colorkey.ts` for the live preview — keep `KEY_BLEND` equal in both. It removes the colour everywhere, not only the backdrop; there is no subject cutout. `spec.alpha` is read from the encoded file. libwebp crops a see-through sticker's first frame to its visible part, so `firstFramePng()` puts it back on the canvas before anything measures it.
+
+**Cut out and Clean up** (images only; `cutOut`, `cleanUp` in `ConvertSettings`; `server/src/artwork.ts`). Both run on raw pixels in Node ahead of the normal framing and encode, because ffmpeg cannot flood a background inwards from the edges. `prepareArtwork()` returns a temp PNG that stands in for the upload, for the tray too. Cut out removes only backdrop that touches the picture's edge (so white eyes and teeth stay), adds a white outline, joins neighbouring outlines, and trims to fill; it refuses a picture whose border isn't mostly one colour. Clean up is a Kuwahara filter plus unsharp, for drawings: photos look painted. Switching either in the editor encodes at once, so the preview is the real sticker and there is no browser twin to keep in step. `GET /api/artwork/:id` only suggests; `SOFT_EDGE` was measured (small art blown up to 2048px scores 0.13–0.16, cleaned 0.22+). Pixel loops yield every 64 rows so the one-thread server stays responsive.
 
 **Reordering.** Each tile has a grip that works by touch, pen, mouse and arrow keys/Home/End; mice can also drag the tile. The new order shows at once and falls back if the save fails.
 

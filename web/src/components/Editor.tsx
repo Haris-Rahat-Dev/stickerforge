@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, type Moment, type SeamLabel, type SeamPlan } from '../api.js'
+import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, suggestArtwork, type Moment, type SeamLabel, type SeamPlan } from '../api.js'
 import type { ConvertRequest, ConvertSettings, CropRect, EstimateResult, FileRecord, FitMode, StickerSpec } from '../types.js'
 import { capFps, fpsChoices, MAX_STICKER_SEC, nextFitLength, playRate } from '../budget.js'
 import { FIT_ATTEMPTS, LONG_FPS, fitBestMoment, fitPresetLength, hasAlpha, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
@@ -116,6 +116,11 @@ export default function Editor({
   const [bg, setBg] = useState<Background>(was ? (was.key ? 'key' : was.transparent ? 'clear' : 'solid') : alphaSource ? 'clear' : 'solid')
   const [keyColor, setKeyColor] = useState(was?.key?.color ?? '#00ff00')
   const [keySim, setKeySim] = useState(was?.key?.similarity ?? 0.15)
+  // Images only. The server draws both, so switching one makes the real sticker straight away.
+  const [cutOut, setCutOut] = useState(!!was?.cutOut)
+  const [cleanUp, setCleanUp] = useState(!!was?.cleanUp)
+  const [artTick, setArtTick] = useState(0)
+  const [suggested, setSuggested] = useState({ cutOut: false, cleanUp: false })
 
   const [emojis, setEmojis] = useState<string[]>(initial?.emojis.length ? initial.emojis : ['😂'])
   // Caption: typed text and position; `caption` is the rendered bitmap that both the
@@ -179,8 +184,10 @@ export default function Editor({
     fileId: file.id, start: spans[0].start, end: spans[spans.length - 1].end, spans,
     speed, fps, fit, padColor: '#000000', crop: pad ? null : crop, cropPos: 0.5, border,
     ...(boomerang ? { boomerang } : {}),
-    ...(bg !== 'solid' ? { transparent: true } : {}),
-    ...(bg === 'key' ? { key: { color: keyColor, similarity: keySim } } : {}),
+    ...(bg !== 'solid' || cutOut ? { transparent: true } : {}),
+    ...(bg === 'key' && !cutOut ? { key: { color: keyColor, similarity: keySim } } : {}),
+    ...(cutOut ? { cutOut } : {}),
+    ...(cleanUp ? { cleanUp } : {}),
     ...captionPart,
   }
 
@@ -324,6 +331,17 @@ export default function Editor({
       failed(err, ticket)
     }
   }
+
+  useEffect(() => {
+    if (artTick) void generate()
+  }, [artTick]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!isImage) return
+    let live = true
+    void suggestArtwork(file.id).then(s => { if (live) setSuggested(s) }).catch(() => {})
+    return () => { live = false }
+  }, [file.id, isImage])
 
   const addToPack = async (): Promise<void> => {
     if (!draft || !fresh || committing) return
@@ -633,7 +651,7 @@ export default function Editor({
     setBg(next)
   }
   // What the stage shows behind the picture, in any mode.
-  const clear = mode === 'custom' ? bg !== 'solid' : alphaSource
+  const clear = mode === 'custom' ? bg !== 'solid' || cutOut : alphaSource
 
   const onSpansChange = (next: Span[]): void => {
     setSpans(next.length ? next : [{ start: 0, end: Math.min(MAX_STICKER_SEC, duration) }])
@@ -719,7 +737,7 @@ export default function Editor({
     : []
   const warnings = (note ?? live)?.warnings ?? []
 
-  const keying = mode === 'custom' && bg === 'key' && !showingSticker
+  const keying = mode === 'custom' && bg === 'key' && !cutOut && !showingSticker
   const primary = fresh
     ? { label: replaceAt != null ? 'Replace in pack' : 'Add to pack', onClick: () => void addToPack(), disabled: !!busy || committing }
     : mode === 'custom'
@@ -1048,7 +1066,28 @@ export default function Editor({
             </div>
           )}
 
-          {mode === 'custom' && (
+          {isImage && (
+            <div className="fps-row">
+              <span className="ctl-label">Artwork</span>
+              <div className="seg">
+                {([['Cut out', cutOut, setCutOut, suggested.cutOut], ['Clean up', cleanUp, setCleanUp, suggested.cleanUp]] as const).map(([label, on, set, hint]) => (
+                  <button
+                    key={label}
+                    className={`seg-btn ${on ? 'active' : ''}`}
+                    aria-pressed={on}
+                    disabled={!!busy}
+                    onClick={() => { set(!on); setArtTick(n => n + 1) }}
+                  >{label}{hint && !on ? ' · suggested' : ''}</button>
+                ))}
+              </div>
+              <span className="fps-note">
+                Cut out removes a plain background and gives the drawing a white sticker outline.
+                {' '}Clean up sharpens blurry or blocky drawings; photos come out looking painted.
+              </span>
+            </div>
+          )}
+
+          {mode === 'custom' && !cutOut && (
             <div className="fps-row">
               <span className="ctl-label">Background</span>
               <div className="seg">

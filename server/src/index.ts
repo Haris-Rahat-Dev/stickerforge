@@ -7,6 +7,7 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { probeVideo, probeMedia, assessQuality, detectCrop, SAFE_INPUT } from './probe.js'
 import { extractTray, buildFilters } from './convert.js'
+import { inspectArtwork, prepareArtwork, readArtwork } from './artwork.js'
 import { convertToAnimatedWebp, encodeSignal, estimateSticker, imageToAnimatedWebp, WebpBudgetError, type WebpResult } from './webp.js'
 import { capFps, maxSrcSpanForSpeed, playRate } from './budget.js'
 import { keptSeconds, normalizeSpans, type Span } from './spans.js'
@@ -304,6 +305,8 @@ function parseSettings(body: Record<string, unknown>, rec: FileRecord): ConvertS
       cropPos: clampPos(body.cropPos),
       border: !!body.border,
       ...parseAlpha(body),
+      ...(body.cutOut === true ? { cutOut: true } : {}),
+      ...(body.cleanUp === true ? { cleanUp: true } : {}),
       ...withCaption(body.caption),
     }
   }
@@ -526,6 +529,15 @@ app.get('/api/cropdetect/:id', ah(async (req, res) => {
   res.json(rec.suggestedCrop)
 }))
 
+/** Which of Cut out and Clean up the editor should suggest for this picture. */
+app.get('/api/artwork/:id', ah(async (req, res) => {
+  const rec = ownedFile(req, req.params.id)
+  if (!rec) { res.status(404).json({ error: 'Not found' }); return }
+  const none = { cutOut: false, cleanUp: false }
+  if (rec.kind !== 'image') { res.json(none); return }
+  res.json(await probeQueue.run(async () => inspectArtwork(await readArtwork(rec.path, null))).catch(() => none))
+}))
+
 function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSignal | null, controller?: AbortController, draft = false): Job {
   const jobId = crypto.randomUUID()
   // WhatsApp ships the WebP. Images and videos both stop there — a following
@@ -552,9 +564,20 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
 
   const { spans, fps, fit, border } = settings
 
+  // What is encoded, and what the tray icon is made from: the upload, or the artwork that
+  // Cut out and Clean up made of it, which lives in a temp folder until the job is over.
+  let art = { inputPath: rec.path, settings }
+  let artDir: string | null = null
   const task = rec.kind === 'image'
     ? async () => {
-        const webp = await imageToAnimatedWebp({ inputPath: rec.path, outPath: outputPath, ...settings, overlayPath: overlayOf(settings) })
+        if (settings.cutOut || settings.cleanUp) {
+          job.stage = settings.cutOut ? 'cutting out' : 'cleaning up'
+          publishJob(job)
+          // Boot sweeps sf-webp-*, so a crash leaves nothing behind.
+          artDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-webp-art-'))
+          art = await prepareArtwork(rec.path, settings, artDir)
+        }
+        const webp = await imageToAnimatedWebp({ ...art.settings, inputPath: art.inputPath, outPath: outputPath, overlayPath: overlayOf(settings) })
         job.spec = specOf(webp)
         return webp
       }
@@ -590,7 +613,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
       return
     }
     const trayPath = path.join(TRAYS, `${jobId}.png`)
-    await extractTray(rec.path, trayPath, settings, rec.kind, overlayOf(settings))
+    await extractTray(art.inputPath, trayPath, art.settings, rec.kind, overlayOf(settings))
     // A cancel/discard can arrive while the tray is extracted, when the job is still
     // 'running' — discardSticker has already dropped it from the map and disk, so
     // finishing here would resurrect a job whose output no longer exists. Read the map
@@ -644,7 +667,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
       if (err instanceof Error && err.name !== 'WebpBudgetError' && err.stack) console.error(err.stack)
     }
     publishJob(job)
-  })
+  }).finally(() => { if (artDir) fs.rmSync(artDir, { recursive: true, force: true }) })
 
   return job
 }
