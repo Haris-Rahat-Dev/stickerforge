@@ -4,6 +4,7 @@
 // upload's place for the normal framing, caption and encode.
 import { spawn } from 'node:child_process'
 import path from 'node:path'
+import { framingFilters, overlayFilter, wantsAlpha } from './convert.js'
 import { encodeSignal } from './webp.js'
 import { SAFE_INPUT } from './probe.js'
 import type { ConvertSettings, CropRect } from './types.js'
@@ -15,11 +16,13 @@ export interface Raw {
   data: Buffer
 }
 
-/** Twice the sticker's canvas: room to sharpen, still quick on a small server. */
+/** Twice the sticker's canvas for stills: room to sharpen, still quick on a small server. */
 const WORK_SIZE = 1024
+/** Animated clips run at the sticker's own 512px canvas so multi-frame cut-outs stay fast. */
+export const ANIM_WORK_SIZE = 512
 /** How far (RGB distance) a pixel may be from the backdrop and still be backdrop: JPEG noise. */
 const TOLERANCE = 40
-/** The white outline, in working pixels. */
+/** The white outline, in working pixels (at 1024px). */
 const OUTLINE = 15
 /** Outlines this close to each other (each side) join up: no slits between neighbouring lines. */
 const JOIN = 6
@@ -31,6 +34,17 @@ const SPECK = 12
 const PLAIN_BORDER = 0.7
 /** Share of an edge's contrast its steepest step carries; blown-up small art measures 0.13–0.16. */
 const SOFT_EDGE = 0.19
+
+export interface Box { left: number; right: number; top: number; bottom: number }
+export interface CutOutOpts {
+  outline?: number
+  join?: number
+  pocket?: number
+  speck?: number
+  backdrop?: [number, number, number]
+}
+
+const ANIM_CUTOUT: CutOutOpts = { outline: 8, join: 3, pocket: 750, speck: 4 }
 
 /** The server answers everyone from one thread, so long pixel loops let others in between. */
 const breathe = (): Promise<void> => new Promise(resolve => {
@@ -54,12 +68,12 @@ function ffmpeg(args: string[], input?: Buffer): Promise<Buffer> {
   })
 }
 
-/** An image (or the cropped part of it) with its long side at the working size. */
-export async function readArtwork(inputPath: string, crop: CropRect | null): Promise<Raw> {
+/** An image (or frame 1 of a clip, or its cropped part) with its long side at `workSize`. */
+export async function readArtwork(inputPath: string, crop: CropRect | null, workSize = WORK_SIZE): Promise<Raw> {
   const cropF = crop ? `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},` : ''
   // Scaled premultiplied, as in convert.ts. PAM is raw pixels with the size in a header.
   const pam = await ffmpeg([...SAFE_INPUT, '-i', inputPath, '-vf',
-    `${cropF}format=gbrap,premultiply=inplace=1,scale=${WORK_SIZE}:${WORK_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,unpremultiply=inplace=1,format=rgba`,
+    `${cropF}format=gbrap,premultiply=inplace=1,scale=${workSize}:${workSize}:force_original_aspect_ratio=decrease:flags=lanczos,unpremultiply=inplace=1,format=rgba`,
     '-frames:v', '1', '-c:v', 'pam', '-f', 'image2pipe', 'pipe:1'])
   const end = pam.indexOf('ENDHDR\n')
   const head = pam.subarray(0, Math.max(0, end)).toString('latin1')
@@ -149,16 +163,28 @@ async function distanceTo(marked: Uint8Array, width: number, height: number): Pr
 }
 
 /**
- * Remove the background that touches the picture's edges, put a white outline around what is
- * left, and trim to it as a square. The same colour inside the drawing (eyes, teeth) stays.
+ * Remove the background that touches the picture's edges and draw a white outline around
+ * what is left, returning the padded canvas + non-empty bounding box so multi-frame
+ * animations can trim every frame to their shared union box without jitter.
  */
-export async function cutOut(src: Raw): Promise<Raw> {
-  const { color, share } = backdropOf(src)
-  if (share < PLAIN_BORDER) {
-    throw new Error('Cut out needs a plain background, and this picture has none. Try Remove a colour, or crop closer.')
+export async function cutOutFrame(
+  src: Raw,
+  opts: CutOutOpts = {},
+): Promise<{ frame: Raw; box: Box; color: Backdrop['color'] }> {
+  const outline = opts.outline ?? OUTLINE
+  const join = opts.join ?? JOIN
+  const pocketCap = opts.pocket ?? POCKET
+  const speckCap = opts.speck ?? SPECK
+  let color = opts.backdrop
+  if (!color) {
+    const bd = backdropOf(src)
+    if (bd.share < PLAIN_BORDER) {
+      throw new Error('Cut out needs a plain background, and this picture has none. Try Remove a colour, or crop closer.')
+    }
+    color = bd.color
   }
   // Room for the outline of a drawing that runs to the picture's edge.
-  const room = OUTLINE + JOIN + 2
+  const room = outline + join + 2
   const width = src.width + room * 2
   const height = src.height + room * 2
   const data = Buffer.alloc(width * height * 4)
@@ -175,7 +201,7 @@ export async function cutOut(src: Raw): Promise<Raw> {
   for (let i = 0; i < art.length; i++) {
     if (checked[i]) continue
     const part = flood(width, height, [i], checked, () => true)
-    if (part.length < SPECK) continue
+    if (part.length < speckCap) continue
     kept += part.length
     for (const p of part) art[p] = 1
   }
@@ -185,13 +211,13 @@ export async function cutOut(src: Raw): Promise<Raw> {
   // the shrinking does not reopen is a gap too narrow to be background.
   const far = await distanceTo(art, width, height)
   const reached = new Uint8Array(width * height)
-  const beyond = (i: number): boolean => far[i] > OUTLINE + JOIN
+  const beyond = (i: number): boolean => far[i] > outline + join
   flood(width, height, borderOf(width, height), reached, beyond)
   const background = Uint8Array.from(reached)
   for (let i = 0; i < far.length; i++) {
     if (reached[i] || !beyond(i)) continue
     const pocket = flood(width, height, [i], reached, beyond)
-    if (pocket.length >= POCKET) for (const p of pocket) background[p] = 1
+    if (pocket.length >= pocketCap) for (const p of pocket) background[p] = 1
   }
   const depth = await distanceTo(background, width, height)
 
@@ -199,7 +225,7 @@ export async function cutOut(src: Raw): Promise<Raw> {
   let left = width, right = 0, top = height, bottom = 0
   for (let i = 0; i < art.length; i++) {
     const o = i * 4
-    const alpha = Math.min(1, Math.max(0, depth[i] - JOIN + 0.5))
+    const alpha = Math.min(1, Math.max(0, depth[i] - join + 0.5))
     // Background under the outline turns white, keeping a line's soft edge where it has one.
     // See-through art is laid on the same white.
     const ink = art[i] ? data[o + 3] / 255 : data[o + 3] < 128 ? 0 : Math.min(1, distance(data, i, color) / TOLERANCE)
@@ -212,9 +238,12 @@ export async function cutOut(src: Raw): Promise<Raw> {
     if (y < top) top = y
     if (y > bottom) bottom = y
   }
+  return { frame: { width, height, data }, box: { left, right, top, bottom }, color }
+}
 
+/** Crop `frame` to `box` and center it in a square with an 8/512 clear margin all round. */
+export function trimToBox({ width, data }: Raw, { left, right, top, bottom }: Box): Raw {
   const w = right - left + 1, h = bottom - top + 1
-  // 8 of the sticker's 512 pixels stay clear all round.
   const side = Math.ceil(Math.max(w, h) * 512 / 496)
   const out = Buffer.alloc(side * side * 4)
   const dx = (side - w) >> 1, dy = (side - h) >> 1
@@ -223,6 +252,15 @@ export async function cutOut(src: Raw): Promise<Raw> {
     data.copy(out, ((dy + y) * side + dx) * 4, from, from + w * 4)
   }
   return { width: side, height: side, data: out }
+}
+
+/**
+ * Remove the background that touches the picture's edges, put a white outline around what is
+ * left, and trim to it as a square. The same colour inside the drawing (eyes, teeth) stays.
+ */
+export async function cutOut(src: Raw): Promise<Raw> {
+  const { frame, box } = await cutOutFrame(src)
+  return trimToBox(frame, box)
 }
 
 /** Gaussian blur of four interleaved channels. */
@@ -376,4 +414,160 @@ export async function prepareArtwork(inputPath: string, settings: ConvertSetting
       ...(cut ? { fit: 'contain' as const, transparent: true } : key ? { key } : {}),
     },
   }
+}
+
+const POSE_SIDE = 16
+/** Tight match so alternating reaction-GIF poses merge and denoise, while real motion stays distinct. */
+const POSE_MEAN_MAX = 2.5
+const POSE_PEAK_MAX = 14
+
+function posePrint({ width, height, data }: Raw): Uint8Array {
+  const out = new Uint8Array(POSE_SIDE * POSE_SIDE * 3)
+  for (let py = 0; py < POSE_SIDE; py++) {
+    const y0 = Math.floor(py * height / POSE_SIDE)
+    const y1 = Math.max(y0 + 1, Math.floor((py + 1) * height / POSE_SIDE))
+    for (let px = 0; px < POSE_SIDE; px++) {
+      const x0 = Math.floor(px * width / POSE_SIDE)
+      const x1 = Math.max(x0 + 1, Math.floor((px + 1) * width / POSE_SIDE))
+      let r = 0, g = 0, b = 0, n = 0
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const o = (y * width + x) * 4
+          r += data[o]; g += data[o + 1]; b += data[o + 2]; n++
+        }
+      }
+      const o = (py * POSE_SIDE + px) * 3
+      out[o] = Math.round(r / n); out[o + 1] = Math.round(g / n); out[o + 2] = Math.round(b / n)
+    }
+  }
+  return out
+}
+
+function samePose(a: Uint8Array, b: Uint8Array): boolean {
+  let sum = 0
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs(a[i] - b[i])
+    if (d > POSE_PEAK_MAX) return false
+    sum += d
+  }
+  return sum / a.length <= POSE_MEAN_MAX
+}
+
+function averageFrames(list: Raw[]): Raw {
+  if (list.length === 1) return list[0]
+  const { width, height } = list[0]
+  const len = width * height * 4
+  const sums = new Uint32Array(len)
+  for (const f of list) {
+    for (let i = 0; i < len; i++) sums[i] += f.data[i]
+  }
+  const out = Buffer.alloc(len)
+  const n = list.length
+  for (let i = 0; i < len; i++) out[i] = Math.round(sums[i] / n)
+  return { width, height, data: out }
+}
+
+/**
+ * Group non-consecutive repeated poses (e.g. two-pose reaction GIFs) and average each
+ * group's pixels. That removes compression noise and avoids re-running Kuwahara /
+ * distance-transform on identical poses.
+ */
+export function clusterPoses(frames: Raw[]): { groups: number[][]; averages: Raw[] } {
+  const prints: Uint8Array[] = []
+  const groups: number[][] = []
+  for (let i = 0; i < frames.length; i++) {
+    const p = posePrint(frames[i])
+    let hit = -1
+    for (let g = 0; g < prints.length; g++) {
+      if (frames[groups[g][0]].width === frames[i].width &&
+          frames[groups[g][0]].height === frames[i].height &&
+          samePose(prints[g], p)) {
+        hit = g
+        break
+      }
+    }
+    if (hit >= 0) {
+      groups[hit].push(i)
+    } else {
+      prints.push(p)
+      groups.push([i])
+    }
+  }
+  const averages = groups.map(idxs => averageFrames(idxs.map(i => frames[i])))
+  return { groups, averages }
+}
+
+/**
+ * Clean up and/or cut out every frame of an animated clip. Repeated poses are averaged
+ * and processed once; when cutting out, all frames are trimmed to their shared union
+ * bounding box so the drawing never jitters or changes scale between frames.
+ */
+export async function processAnimatedArtwork(
+  frames: Raw[],
+  opts: { cutOut?: boolean; cleanUp?: boolean },
+  onProgress?: (fraction: number) => void,
+): Promise<Raw[]> {
+  if (!frames.length || (!opts.cutOut && !opts.cleanUp)) return frames
+  const { groups, averages } = clusterPoses(frames)
+  let color: Backdrop['color'] | undefined
+  if (opts.cutOut) {
+    const bd = backdropOf(averages[0])
+    if (bd.share < PLAIN_BORDER) {
+      throw new Error('Cut out needs a plain background, and this clip has none. Try Remove a colour, or crop closer.')
+    }
+    color = bd.color
+  }
+
+  const processed: Raw[] = []
+  const boxes: Box[] = []
+  for (let i = 0; i < averages.length; i++) {
+    await breathe()
+    let cur = averages[i]
+    if (opts.cleanUp) cur = await cleanUp(cur)
+    if (opts.cutOut) {
+      const cut = await cutOutFrame(cur, { ...ANIM_CUTOUT, backdrop: color })
+      processed.push(cut.frame)
+      boxes.push(cut.box)
+    } else {
+      processed.push(cur)
+    }
+    onProgress?.((i + 1) / averages.length)
+  }
+
+  let finalPoses = processed
+  if (opts.cutOut && boxes.length) {
+    const union: Box = {
+      left: Math.min(...boxes.map(b => b.left)),
+      right: Math.max(...boxes.map(b => b.right)),
+      top: Math.min(...boxes.map(b => b.top)),
+      bottom: Math.max(...boxes.map(b => b.bottom)),
+    }
+    finalPoses = processed.map(f => trimToBox(f, union))
+  }
+
+  const result = new Array<Raw>(frames.length)
+  for (let g = 0; g < groups.length; g++) {
+    for (const idx of groups[g]) result[idx] = finalPoses[g]
+  }
+  return result
+}
+
+/** Write a processed RGBA frame into a 512×512 sticker PNG, applying framing and caption. */
+export async function writeStickerFramePng(
+  raw: Raw,
+  outPath: string,
+  settings: Pick<ConvertSettings, 'fit' | 'padColor' | 'cropPos' | 'border' | 'transparent' | 'key'> & { cutOut?: boolean },
+  overlayPath?: string | null,
+): Promise<void> {
+  const effective = settings.cutOut
+    ? { ...settings, fit: 'contain' as const, transparent: true, key: undefined }
+    : settings
+  const filters = framingFilters(effective)
+  const graph = overlayPath
+    ? [...SAFE_INPUT, '-i', overlayPath, '-filter_complex', `[0:v]${filters}[s];[s][1:v]${overlayFilter(wantsAlpha(effective))}[out]`, '-map', '[out]']
+    : ['-vf', filters]
+  await ffmpeg([
+    '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${raw.width}x${raw.height}`, '-i', 'pipe:0',
+    ...graph, '-frames:v', '1', '-compression_level', '1', outPath,
+  ], raw.data)
 }

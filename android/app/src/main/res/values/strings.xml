@@ -22,6 +22,7 @@
     <string name="status_empty">Nothing loaded yet. Scan a pack’s code, or type it in above.</string>
     <string name="link_saved">Phone linked — share clips to StickerForge to stage them</string>
     <string name="share_uploading">Uploading %1$d of %2$d…</string>
+    <string name="share_importing_link">Importing link to Staging…</string>
     <string name="share_done">%1$d sent to Staging on StickerForge</string>
     <string name="share_failed">Upload failed: %1$s</string>
     <string name="share_partial">%1$d of %2$d sent. %3$s</string>

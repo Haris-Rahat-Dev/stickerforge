@@ -269,3 +269,41 @@ export function deviceOwner(token: string): string | null {
   const row = db!.prepare('SELECT owner FROM device_links WHERE hash = ?').get(hashToken(token)) as { owner: string } | undefined
   return row?.owner ?? null
 }
+
+/**
+ * Move every pack, sticker job, staged file, and (if the destination has none) phone link
+ * from an anonymous guest uid to a signed-in uid, atomically.
+ */
+export function transferOwner(fromUid: string, toUid: string): { packs: number; jobs: number; files: number } {
+  if (!fromUid || !toUid || fromUid === toUid) return { packs: 0, jobs: 0, files: 0 }
+  let packs = 0
+  let jobsMoved = 0
+  let filesMoved = 0
+  tx(() => {
+    const pRes = db!.prepare('UPDATE packs SET owner = ? WHERE owner = ?').run(toUid, fromUid)
+    packs = Number(pRes.changes ?? 0)
+    for (const row of db!.prepare('SELECT id, json FROM files').all() as Array<{ id: string; json: string }>) {
+      const rec = JSON.parse(row.json) as Record<string, unknown>
+      if (rec.owner === fromUid) {
+        rec.owner = toUid
+        db!.prepare('UPDATE files SET json = ? WHERE id = ?').run(JSON.stringify(rec), row.id)
+        filesMoved++
+      }
+    }
+    for (const row of db!.prepare('SELECT id, json FROM jobs').all() as Array<{ id: string; json: string }>) {
+      const rec = JSON.parse(row.json) as Record<string, unknown>
+      if (rec.owner === fromUid) {
+        rec.owner = toUid
+        db!.prepare('UPDATE jobs SET json = ? WHERE id = ?').run(JSON.stringify(rec), row.id)
+        jobsMoved++
+      }
+    }
+    const existing = db!.prepare('SELECT hash FROM device_links WHERE owner = ?').get(toUid)
+    if (existing) {
+      db!.prepare('DELETE FROM device_links WHERE owner = ?').run(fromUid)
+    } else {
+      db!.prepare('UPDATE device_links SET owner = ? WHERE owner = ?').run(toUid, fromUid)
+    }
+  })
+  return { packs, jobs: jobsMoved, files: filesMoved }
+}

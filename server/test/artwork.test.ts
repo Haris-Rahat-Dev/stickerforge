@@ -4,9 +4,9 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cleanUp, cutOut, inspectArtwork, prepareArtwork, readArtwork, type Raw } from '../src/artwork.ts'
+import { cleanUp, clusterPoses, cutOut, inspectArtwork, prepareArtwork, processAnimatedArtwork, readArtwork, type Raw } from '../src/artwork.ts'
 import { extractTray } from '../src/convert.ts'
-import { firstFramePng, imageToAnimatedWebp } from '../src/webp.ts'
+import { convertToAnimatedWebp, firstFramePng, imageToAnimatedWebp } from '../src/webp.ts'
 import type { ConvertSettings } from '../src/types.ts'
 
 type Rgb = [number, number, number]
@@ -156,4 +156,62 @@ test('a cut-out sticker and its tray icon are see-through and carry the caption'
 test('without either switch the picture is used as it is', async () => {
   const src = save(eye(100, WHITE), 'plain.png')
   assert.deepEqual(await prepareArtwork(src, base, dir), { inputPath: src, settings: base })
+})
+
+test('clusterPoses merges alternating repeated poses and averages away noise', () => {
+  const poseA = (delta: number): Raw => paint(120, 120, (x, y) => {
+    const d = Math.hypot(x - 45, y - 60)
+    return d < 20 ? [Math.min(255, Math.max(0, 200 + delta)), 30, 30] : WHITE
+  })
+  const poseB = (delta: number): Raw => paint(120, 120, (x, y) => {
+    const d = Math.hypot(x - 80, y - 60)
+    return d < 20 ? [30, Math.min(255, Math.max(0, 200 + delta)), 30] : WHITE
+  })
+  const { groups, averages } = clusterPoses([poseA(-4), poseB(4), poseA(4), poseB(-4)])
+  assert.deepEqual(groups, [[0, 2], [1, 3]])
+  assert.equal(averages.length, 2)
+  assert.equal(px(averages[0], 45, 60)[0], 200)
+  assert.equal(px(averages[1], 80, 60)[1], 200)
+})
+
+test('processAnimatedArtwork uses a shared union bounding box so moving art stays stable', async () => {
+  const left = paint(240, 240, (x, y) => Math.hypot(x - 80, y - 120) < 30 ? RED : WHITE)
+  const right = paint(240, 240, (x, y) => Math.hypot(x - 160, y - 120) < 30 ? RED : WHITE)
+  const out = await processAnimatedArtwork([left, right, left], { cutOut: true })
+  assert.equal(out.length, 3)
+  assert.equal(out[0].width, out[1].width)
+  assert.equal(out[0].height, out[1].height)
+  // Repeated pose shares the exact processed object.
+  assert.equal(out[0], out[2])
+  // Corner is transparent, and pose 0 sits on the left half while pose 1 sits on the right half.
+  assert.equal(px(out[0], 2, 2)[3], 0)
+  assert.equal(px(out[0], Math.round(out[0].width * 0.28), out[0].height >> 1)[0] > 150, true)
+  assert.equal(px(out[1], Math.round(out[1].width * 0.72), out[1].height >> 1)[0] > 150, true)
+})
+
+test('animated clip cut-out produces a transparent animated WebP with a transparent tray source', async () => {
+  // Build a 4-frame synthetic GIF-like MP4 with two alternating poses on a white backdrop.
+  const f1 = save(paint(240, 240, (x, y) => Math.hypot(x - 95, y - 120) < 40 ? RED : WHITE), 'anim-01.png')
+  const f2 = save(paint(240, 240, (x, y) => Math.hypot(x - 145, y - 120) < 40 ? RED : WHITE), 'anim-02.png')
+  fs.copyFileSync(f1, at('anim-03.png'))
+  fs.copyFileSync(f2, at('anim-04.png'))
+  const clip = at('anim.mp4')
+  execFileSync('ffmpeg', ['-y', '-v', 'error', '-framerate', '4', '-i', at('anim-%02d.png'), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip])
+  const traySrc = at('anim-tray-src.png')
+  const outWebp = at('anim-cut.webp')
+  const r = await convertToAnimatedWebp({
+    ...base,
+    fps: 4,
+    inputPath: clip,
+    outPath: outWebp,
+    cutOut: true,
+    cleanUp: true,
+    trayOutPath: traySrc,
+  })
+  assert.equal(r.alpha, true)
+  assert.equal(r.width, 512)
+  assert.ok(r.frames >= 2, `expected animated frames, got ${r.frames}`)
+  assert.ok(fs.existsSync(traySrc), 'tray source PNG written')
+  const trayRaw = await readArtwork(traySrc, null, 512)
+  assert.equal(px(trayRaw, 2, 2)[3], 0)
 })

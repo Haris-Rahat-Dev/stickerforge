@@ -17,11 +17,14 @@ export default function PackCanvas(props: {
   onBack: () => void
   onRename: () => void
   onAddMedia: () => void
+  onImportLink?: () => void
   onAddExisting: () => void
   onEditStaged: (fileId: string) => void
   onDiscardStaged: (fileId: string) => void
   onReorder: (jobIds: string[]) => void
   onAddAll?: () => void
+  autoArtwork?: boolean
+  onToggleAutoArtwork?: () => void
   batching?: boolean
   onSetPublisher?: () => void
   onSetTray?: (jobId: string) => void
@@ -61,6 +64,9 @@ export default function PackCanvas(props: {
           </button>
         )}
         <button className="btn btn-ghost" onClick={props.onAddMedia}><Icon name="plus" /> Add media</button>
+        {props.onImportLink && (
+          <button className="btn btn-ghost" onClick={props.onImportLink}><Icon name="link" /> Import link</button>
+        )}
         <button className="btn btn-ghost" onClick={props.onAddExisting}><Icon name="copy" /> Add existing</button>
       </div>
 
@@ -73,6 +79,8 @@ export default function PackCanvas(props: {
         onEdit={props.onEditStaged}
         onDiscard={props.onDiscardStaged}
         onAddAll={props.onAddAll}
+        autoArtwork={props.autoArtwork}
+        onToggleAutoArtwork={props.onToggleAutoArtwork}
         batching={props.batching}
       />
 

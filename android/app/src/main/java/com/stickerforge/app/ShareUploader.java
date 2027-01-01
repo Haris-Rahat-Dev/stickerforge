@@ -64,6 +64,40 @@ final class ShareUploader {
         }
     }
 
+    /** Blocking; sends a shared URL to {@code POST /api/import-url} and returns how many items landed in Staging. */
+    static int importUrl(String url, String token) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(BuildConfig.API_BASE + "/api/import-url").openConnection();
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout(120_000);
+        conn.setDoOutput(true);
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("Authorization", "Device " + token);
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        try {
+            org.json.JSONObject payload = new org.json.JSONObject();
+            payload.put("url", url);
+            byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(bytes);
+            }
+            int code = conn.getResponseCode();
+            if (code == 401) throw new NotLinked();
+            if (code / 100 != 2) throw new IOException(reason(conn, code));
+            try (InputStream in = conn.getInputStream()) {
+                java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; body.size() < 256 * 1024 && (n = in.read(buf)) != -1; ) body.write(buf, 0, n);
+                org.json.JSONObject resp = new org.json.JSONObject(body.toString("UTF-8"));
+                org.json.JSONArray arr = resp.optJSONArray("files");
+                return arr != null ? arr.length() : 1;
+            }
+        } catch (org.json.JSONException e) {
+            throw new IOException("bad response from server");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     /** The host's own explanation ({"error": "…"}) when it sent one, else the status code. */
     private static String reason(HttpURLConnection conn, int code) {
         try (InputStream err = conn.getErrorStream()) {

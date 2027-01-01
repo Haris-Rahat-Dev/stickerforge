@@ -6,7 +6,7 @@ import { displayName } from '../flow.js'
 
 const QUALITY: Record<string, string> = { good: '✓ Great', ok: '~ Usable', warn: '! Rough' }
 
-export default function StagingShelf({ staged, uploading, encoding, errors, onEdit, onDiscard, onAddAll, batching = false, loading = false }: {
+export default function StagingShelf({ staged, uploading, encoding, errors, onEdit, onDiscard, onAddAll, autoArtwork = false, onToggleAutoArtwork, batching = false, loading = false }: {
   staged: FileRecord[]
   /** No cached uploads yet: hold the shelf's place so the sheet doesn't jump. */
   loading?: boolean
@@ -17,6 +17,8 @@ export default function StagingShelf({ staged, uploading, encoding, errors, onEd
   onDiscard: (fileId: string) => void
   /** Encode every staged source with the Short preset and drop each onto the sheet. */
   onAddAll?: () => void
+  autoArtwork?: boolean
+  onToggleAutoArtwork?: () => void
   batching?: boolean
 }) {
   // The shelf's existence IS the "unfinished work" signal. Empty means everything
@@ -43,12 +45,24 @@ export default function StagingShelf({ staged, uploading, encoding, errors, onEd
       <div className="shelf-label">
         Staging · {staged.length + uploading.length} not in the pack yet
         {onAddAll && staged.length > 0 && (
-          <button
-            className="btn btn-primary btn-sm shelf-addall"
-            disabled={batching}
-            onClick={onAddAll}
-            title="Encode each clip with the Short preset and add it to the pack — open any one to tweak it instead"
-          >{batching ? 'Adding…' : <><Icon name="bolt" /> Add all as Short ({staged.length})</>}</button>
+          <>
+            {onToggleAutoArtwork && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm shelf-art-toggle"
+                aria-pressed={autoArtwork}
+                disabled={batching}
+                onClick={onToggleAutoArtwork}
+                title="Auto-apply Cut out and Clean up where suggested (drawings on plain backgrounds)"
+              >{autoArtwork ? '✓ Auto cut out & clean up' : 'Auto cut out & clean up'}</button>
+            )}
+            <button
+              className="btn btn-primary btn-sm shelf-addall"
+              disabled={batching}
+              onClick={onAddAll}
+              title="Encode each clip with the Short preset and add it to the pack — open any one to tweak it instead"
+            >{batching ? 'Adding…' : <><Icon name="bolt" /> Add all as Short ({staged.length})</>}</button>
+          </>
         )}
       </div>
       <div className="shelf-rail">

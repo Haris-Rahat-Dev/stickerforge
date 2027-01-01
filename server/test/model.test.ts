@@ -12,9 +12,13 @@ import {
   removeFile,
   removeJob,
   createPack,
+  listPacks,
   setPackStickers,
   countPacksWithJob,
   removeJobFromAllPacks,
+  linkDevice,
+  deviceOwner,
+  transferOwner,
 } from '../src/db.ts'
 import { isEditable, dedupeMembership, stickerView, sourceSharedBy } from '../src/sticker.ts'
 import type { FileRecord, Job } from '../src/types.ts'
@@ -162,4 +166,22 @@ test('a source is kept while another sticker was cut from it', () => {
   // An encode that failed or was cancelled made no sticker and holds nothing.
   const dead = [...all, { id: 'failed', fileId: 'clip', status: 'error' as const }, { id: 'stopped', fileId: 'clip', status: 'cancelled' as const }]
   assert.equal(sourceSharedBy(dead, 'clip', ['trimA', 'trimB']), false)
+})
+
+test('transferOwner moves packs, files, jobs, and device link atomically', () => {
+  const f = { ...file('fguest'), owner: 'guest-1' }
+  const j = { ...job('jguest', 'fguest'), owner: 'guest-1' }
+  saveFile(f)
+  saveJob(j)
+  const p = createPack('guest-1', 'Guest Pack')
+  setPackStickers(p.code, ['jguest'])
+  const token = linkDevice('guest-1')
+
+  const moved = transferOwner('guest-1', 'signed-1')
+  assert.deepEqual(moved, { packs: 1, jobs: 1, files: 1 })
+  assert.equal(listPacks('guest-1').length, 0)
+  assert.equal(listPacks('signed-1').some(x => x.code === p.code), true)
+  assert.equal(loadFiles().find(x => x.id === 'fguest')?.owner, 'signed-1')
+  assert.equal(loadJobs().find(x => x.id === 'jguest')?.owner, 'signed-1')
+  assert.equal(deviceOwner(token), 'signed-1')
 })

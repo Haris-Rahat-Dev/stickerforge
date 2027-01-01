@@ -1,4 +1,4 @@
-import { convert, estimate, findMoments, watchJob, EncodeError, discardDraft, type JobEvent, type Moment } from './api.js'
+import { convert, estimate, findMoments, suggestArtwork, watchJob, EncodeError, discardDraft, type JobEvent, type Moment } from './api.js'
 import { capFps, MAX_STICKER_SEC, nextFitLength } from './budget.js'
 import type { ConvertRequest, CropRect, FileRecord } from './types.js'
 
@@ -87,6 +87,22 @@ export async function fitBestMoment(
   return { start, len, moments }
 }
 
+/** Apply artwork switches to a ConvertRequest, keeping transparency consistent with Editor. */
+export function applyArtworkOptions(
+  req: ConvertRequest,
+  art?: { cutOut?: boolean; cleanUp?: boolean },
+): ConvertRequest {
+  if (!art?.cutOut && !art?.cleanUp) return req
+  const next: ConvertRequest = { ...req }
+  if (art.cutOut) {
+    next.cutOut = true
+    next.transparent = true
+    delete next.key
+  }
+  if (art.cleanUp) next.cleanUp = true
+  return next
+}
+
 /**
  * The Short preset with no editor open: fit, encode, and refit on a budget miss, exactly
  * as the editor does. Resolves the finished draft job; it becomes a sticker when it joins
@@ -95,13 +111,21 @@ export async function fitBestMoment(
 export async function encodeShort(
   file: FileRecord,
   onProgress: (e: Pick<JobEvent, 'progress' | 'stage'>) => void,
+  opts?: { autoArtwork?: boolean; suggest?: (id: string) => Promise<{ cutOut: boolean; cleanUp: boolean }> },
 ): Promise<string> {
   const fps = capFps(file.meta.fps)
   const duration = Math.max(file.meta.duration, 0.5)
+  let art: { cutOut: boolean; cleanUp: boolean } = { cutOut: false, cleanUp: false }
+  if (opts?.autoArtwork) {
+    onProgress({ progress: 0, stage: 'checking artwork' })
+    art = await (opts.suggest ?? suggestArtwork)(file.id).catch(() => ({ cutOut: false, cleanUp: false }))
+  }
+  const makeReq = (start: number, len: number): ConvertRequest =>
+    applyArtworkOptions(presetRequest(file, fps, start, len), art)
   const best = file.kind === 'image'
     ? { start: 0, len: 1 }
-    : await fitBestMoment((start, len) => presetRequest(file, fps, start, len), duration)
-  const request = (len: number): ConvertRequest => presetRequest(file, fps, best.start, len)
+    : await fitBestMoment((start, len) => makeReq(start, len), duration)
+  const request = (len: number): ConvertRequest => makeReq(best.start, len)
   let len = best.len
   for (let attempt = 1; ; attempt++) {
     const jobId = await convert(request(len), true)

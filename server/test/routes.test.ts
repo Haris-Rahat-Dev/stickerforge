@@ -271,10 +271,47 @@ test('a drawing can be cut out: suggested, encoded see-through, and private to i
   assert.equal(job.settings.cleanUp, true)
   assert.ok(job.trayPath)
 
-  // Clips have neither switch, whatever a request asks for.
+  // Real-world clips without a plain border are never suggested, though the switch is accepted when requested.
   const clip = await uploadAs('jon', 'clip.mp4')
   assert.deepEqual(await json('jon', 'GET', `/api/artwork/${clip}`), { cutOut: false, cleanUp: false })
   const { jobId: clipJob } = await json('jon', 'POST', '/api/convert', { fileId: clip, draft: true, start: 0, end: 1, fps: 15, cutOut: true })
-  assert.equal((await json('jon', 'GET', `/api/job/${clipJob}`)).settings.cutOut, undefined)
+  assert.equal((await json('jon', 'GET', `/api/job/${clipJob}`)).settings.cutOut, true)
   await json('jon', 'DELETE', `/api/job/${clipJob}`)
+})
+
+test('config exposes urlImport and import-url rejects local/invalid URLs', async () => {
+  const cfg = await json('mia', 'GET', '/api/config')
+  assert.equal(typeof cfg.urlImport, 'boolean')
+  assert.equal(await status('mia', 'POST', '/api/import-url', { url: 'http://127.0.0.1:3210/api/packs' }), 400)
+  assert.equal(await status('mia', 'POST', '/api/import-url', { url: 'not a url' }), 400)
+})
+
+test('a signed-in account can claim an anonymous guest session, and never a full account', async () => {
+  const fileId = await uploadAs('anon:guest1')
+  const pack = await json('anon:guest1', 'POST', '/api/packs', { name: 'Guest Pack' })
+  assert.equal((await json('lia', 'GET', '/api/packs')).length, 0)
+
+  // Cannot claim another non-anonymous account.
+  assert.equal(await status('lia', 'POST', '/api/account/claim', { guestToken: 'e2e:jon' }), 403)
+  // An anonymous caller cannot claim.
+  assert.equal(await status('anon:guest2', 'POST', '/api/account/claim', { guestToken: 'e2e:anon:guest1' }), 400)
+
+  const res = await json('lia', 'POST', '/api/account/claim', { guestToken: 'e2e:anon:guest1' })
+  assert.equal(res.claimed.packs, 1)
+  assert.equal(res.claimed.files, 1)
+  assert.equal((await json('lia', 'GET', '/api/packs')).some((p: { code: string }) => p.code === pack.code), true)
+  assert.deepEqual(await fileIds('lia'), [fileId])
+  assert.deepEqual(await fileIds('anon:guest1'), [])
+})
+
+test('suggest-emojis auto-populates from filename fallback and is private to owner', async () => {
+  fs.copyFileSync(path.join(dir, 'a.png'), path.join(dir, 'angry-cat.png'))
+  const fileId = await uploadAs('nia', 'angry-cat.png')
+  const jobId = await encode('nia', fileId)
+  const job = await json('nia', 'GET', `/api/job/${jobId}`)
+  assert.deepEqual(job.emojis, ['😡', '🐱'])
+  assert.equal(await status('kay', 'POST', `/api/sticker/${jobId}/suggest-emojis`, {}), 404)
+  const sug = await json('nia', 'POST', `/api/sticker/${jobId}/suggest-emojis`, {})
+  assert.deepEqual(sug.emojis, ['😡', '🐱'])
+  assert.equal(sug.source, 'text')
 })

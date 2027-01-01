@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { framingFilters, overlayFilter, wantsAlpha } from './convert.js'
+import { ANIM_WORK_SIZE, processAnimatedArtwork, readArtwork, writeStickerFramePng, type Raw } from './artwork.js'
 import { BAIL_MARGIN, fpsSteps, lowestQuality, MAX_STICKER_SEC, planLadder, playRate, qualityCurve, qualityLadder, secondsThatFit, WEBP_TARGET, type SizeSample } from './budget.js'
 import { concatPrefix, keptSeconds, type Span } from './spans.js'
 import { SAFE_INPUT } from './probe.js'
@@ -28,6 +29,8 @@ export type WebpOptions = Omit<ConvertSettings, 'speed' | 'spans'> & {
   outPath: string
   /** 512×512 transparent PNG laid over every frame (the caption), or none. */
   overlayPath?: string | null
+  /** Optional path to save processed frame 1 (e.g. for animated artwork tray extraction). */
+  trayOutPath?: string | null
   speed?: number
   spans?: Span[]
 }
@@ -275,6 +278,19 @@ export function boomerangOf<T>(frames: T[]): T[] {
 function stickerChain(f: Framing, fps: number): string {
   const cropF = f.crop ? `crop=${f.crop.w}:${f.crop.h}:${f.crop.x}:${f.crop.y},` : ''
   return `setpts=PTS/${f.speed},fps=${fps},${cropF}${framingFilters(f)}`
+}
+
+/** Unpadded RGBA frames at ANIM_WORK_SIZE for animated Cut out / Clean up (caption goes on after). */
+function artworkSourceArgs(inputPath: string, spans: Span[], f: Framing, fps: number): string[] {
+  const cropF = f.crop ? `crop=${f.crop.w}:${f.crop.h}:${f.crop.x}:${f.crop.y},` : ''
+  const chain = `setpts=PTS/${f.speed},fps=${fps},${cropF}format=gbrap,premultiply=inplace=1,scale=${ANIM_WORK_SIZE}:${ANIM_WORK_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,unpremultiply=inplace=1,format=rgba`
+  if (spans.length < 2) {
+    const s = spans[0]
+    return ['-ss', String(s.start), '-t', String(Math.max(0.1, s.end - s.start)), ...SAFE_INPUT, '-i', inputPath, '-vf', chain]
+  }
+  const offset = Math.max(0, spans[0].start - 1)
+  const until = spans[spans.length - 1].end - offset + 0.5
+  return ['-ss', String(offset), '-t', String(until), ...SAFE_INPUT, '-i', inputPath, '-filter_complex', `${concatPrefix(spans, offset)}${chain}[out]`, '-map', '[out]']
 }
 
 /**
@@ -538,6 +554,7 @@ export async function convertToAnimatedWebp(
     let lastSize = 0
     let lastFps = steps[0]
 
+    const hasArt = !!(opts.cutOut || opts.cleanUp)
     for (const [tier, outFps] of steps.entries()) {
       const isLast = tier === steps.length - 1
       const base = tier / steps.length
@@ -548,36 +565,63 @@ export async function convertToAnimatedWebp(
       // A sampled projection before extracting every frame: a rate that misses even at
       // its cheapest rung is skipped (or, last, fails with a trim that fits), and the
       // ladder starts near where the clip lands instead of muxing q90 and q80 for nothing.
-      progress?.(base, 'Checking size')
-      const model = await cachedTier(inputPath, spans, framing, outFps, lowestQ, tmp)
       let startAt = 0
-      if (model) {
-        const floor = model.bytesAt(floorQ)
-        if (floor > WEBP_TARGET * BAIL_MARGIN) {
-          if (isLast) throw new WebpBudgetError(floor, outDur, outFps, floorQ, floor, rate)
-          progress?.(base + span, `${Math.round(outFps)}fps won't fit — trying a lower rate`)
-          continue
+      if (!hasArt) {
+        progress?.(base, 'Checking size')
+        const model = await cachedTier(inputPath, spans, framing, outFps, lowestQ, tmp)
+        if (model) {
+          const floor = model.bytesAt(floorQ)
+          if (floor > WEBP_TARGET * BAIL_MARGIN) {
+            if (isLast) throw new WebpBudgetError(floor, outDur, outFps, floorQ, floor, rate)
+            progress?.(base + span, `${Math.round(outFps)}fps won't fit — trying a lower rate`)
+            continue
+          }
+          // ponytail: one rung of headroom above the projected landing. A projection that is
+          // pessimistic by two or more rungs costs that much quality; climb back up if seen.
+          const landing = rungs.findIndex(q => model.bytesAt(q) <= WEBP_TARGET)
+          startAt = Math.max(0, (landing < 0 ? rungs.length - 1 : landing) - 1)
         }
-        // ponytail: one rung of headroom above the projected landing. A projection that is
-        // pessimistic by two or more rungs costs that much quality; climb back up if seen.
-        const landing = rungs.findIndex(q => model.bytesAt(q) <= WEBP_TARGET)
-        startAt = Math.max(0, (landing < 0 ? rungs.length - 1 : landing) - 1)
       }
 
       await rm(framesDir, { recursive: true, force: true })
       await mkdir(framesDir, { recursive: true })
       progress?.(base, `Extracting ${Math.round(outFps)}fps frames`)
+      const extractArgs = hasArt
+        ? artworkSourceArgs(inputPath, spans, framing, outFps)
+        : sourceArgs(inputPath, spans, framing, outFps)
       await runWithProgress('ffmpeg', [
         '-progress', 'pipe:1', '-nostats',
-        ...sourceArgs(inputPath, spans, framing, outFps),
+        ...extractArgs,
         '-compression_level', '1', `${framesDir}/f%04d.png`,
-      ], f => progress?.(base + f * span * 0.5, `Extracting ${Math.round(outFps)}fps frames`), keptSeconds(spans) / framing.speed)
+      ], f => progress?.(base + f * span * (hasArt ? 0.35 : 0.5), `Extracting ${Math.round(outFps)}fps frames`), keptSeconds(spans) / framing.speed)
 
       const frames = (await readdir(framesDir)).filter(f => f.endsWith('.png')).sort()
         .map(f => path.join(framesDir, f))
       if (frames.length === 0) throw new Error('no frames extracted')
       lastFps = outFps
       const once = await holdItems(framesDir, frames, outFps, tmp)
+      if (hasArt) {
+        const artLabel = opts.cutOut ? 'Cutting out frames' : 'Cleaning up frames'
+        progress?.(base + span * 0.35, artLabel)
+        const raws = await Promise.all(once.map(h => readArtwork(h.path, null, ANIM_WORK_SIZE)))
+        const processed = await processAnimatedArtwork(
+          raws,
+          { cutOut: opts.cutOut, cleanUp: opts.cleanUp },
+          f => progress?.(base + span * (0.35 + f * 0.25), artLabel),
+        )
+        const written = new Map<Raw, string>()
+        let poseIdx = 0
+        for (let i = 0; i < once.length; i++) {
+          const raw = processed[i]
+          let outPng = written.get(raw)
+          if (!outPng) {
+            outPng = path.join(framesDir, `art-${String(++poseIdx).padStart(4, '0')}.png`)
+            await writeStickerFramePng(raw, outPng, opts, opts.overlayPath)
+            written.set(raw, outPng)
+          }
+          once[i] = { ...once[i], path: outPng }
+        }
+      }
       const held = framing.boomerang ? boomerangOf(once) : once
       progress?.(base + span * 0.6, 'Measuring motion')
 
@@ -589,7 +633,10 @@ export async function convertToAnimatedWebp(
         await muxImg2Webp(held, outPath, q)
         const { size } = await stat(outPath)
         lastSize = size
-        if (size <= WEBP_TARGET) return await verify(outPath, held[0]?.path ?? null, tmp)
+        if (size <= WEBP_TARGET) {
+          if (opts.trayOutPath && held[0]) await copyFile(held[0].path, opts.trayOutPath).catch(() => {})
+          return await verify(outPath, held[0]?.path ?? null, tmp)
+        }
         samples.push({ q, bytes: size })
         // Two full muxes give this clip's own quality curve. If even its floor misses
         // clearly, the remaining muxes are minutes of a 1 GB VM doing nothing useful.

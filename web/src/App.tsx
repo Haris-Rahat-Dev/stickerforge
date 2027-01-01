@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   uploadFile,
+  importFromUrl,
+  getServerConfig,
   deleteFile,
   listFiles,
   listPacks,
@@ -28,11 +30,12 @@ import StickerLibrary from './components/StickerLibrary.jsx'
 import StickerPicker from './components/StickerPicker.jsx'
 import LoadFailed from './components/LoadFailed.jsx'
 import LinkPhone from './components/LinkPhone.jsx'
-import { authRequired, signOutUser } from './auth.js'
+import SignIn from './components/SignIn.jsx'
+import { authRequired, signOutUser, type AuthUser } from './auth.js'
 import { ask, askText, toast, toastError } from './ui.jsx'
 import { Icon, Logo } from './icons.jsx'
 
-export default function App() {
+export default function App({ user }: { user?: AuthUser }) {
   // Start on the screen the URL names, so a reload or a pasted link lands where it was.
   const [state, dispatch] = useReducer(reducer, undefined, () => initialState(parsePath(window.location.pathname)))
   // null until the library's first fetch lands, so it shows placeholders, not "no stickers".
@@ -41,7 +44,10 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
+  const [signInOpen, setSignInOpen] = useState(false)
   const [batching, setBatching] = useState(false)
+  const [autoArtwork, setAutoArtwork] = useState(false)
+  const [urlImportOn, setUrlImportOn] = useState(true)
   const [editorTarget, setEditorTarget] = useState<{ file: FileRecord; replaceAt?: number; initial?: EditorInitial } | null>(null)
   const replaceIndexRef = useRef<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -103,11 +109,12 @@ export default function App() {
   // Packs and uploads in parallel: the canvas then opens complete.
   const loadAll = (): void => {
     dispatch({ type: 'packsFetch', failed: false })
+    void getServerConfig().then(c => setUrlImportOn(c.urlImport)).catch(() => {})
     if (state.route === 'pack' && state.activeCode) { void hydrateShelf(state.activeCode); return }
     void refreshPacks()
     void listFiles().then(files => dispatch({ type: 'setFiles', files })).catch(() => {})
   }
-  useEffect(loadAll, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(loadAll, [user?.uid]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Clips shared from a linked phone arrive on the server with nothing to announce them:
   // look for new uploads while a pack is open, and whenever the page comes back into view.
@@ -156,6 +163,7 @@ export default function App() {
       setEditorTarget(null)
       setPickerOpen(false)
       setLinkOpen(false)
+      setSignInOpen(false)
       const at = parsePath(window.location.pathname)
       if (at.route === 'pack' && at.code) openPack(at.code)
       else dispatch({ type: at.route === 'stickers' ? 'openStickers' : 'closePack' })
@@ -354,7 +362,11 @@ export default function App() {
         const file = next
         dispatch({ type: 'encStart', fileId: file.id })
         try {
-          const jobId = await encodeShort(file, e => dispatch({ type: 'encProgress', fileId: file.id, progress: e.progress }))
+          const jobId = await encodeShort(
+            file,
+            e => dispatch({ type: 'encProgress', fileId: file.id, progress: e.progress }),
+            { autoArtwork },
+          )
           await mutateMembership(code, ids => [...ids, jobId])
           dispatch({ type: 'committed', fileId: file.id })
         } catch (err) {
@@ -468,6 +480,31 @@ export default function App() {
     }
   }
 
+  const onImportLink = async (): Promise<void> => {
+    const raw = await askText({
+      title: 'Import from link',
+      body: 'Paste a direct image, GIF, video, or X post link. Its media lands in Staging.',
+      placeholder: 'https://x.com/… or direct media URL',
+      maxLength: 2048,
+      action: 'Import',
+    })
+    if (!raw) return
+    const key = `url-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    dispatch({ type: 'uploadStart', upload: { key, name: 'Importing from link…', progress: 0.35 } })
+    try {
+      const { files: imported, skipped } = await importFromUrl(raw)
+      dispatch({ type: 'uploadDone', key })
+      if (imported.length) dispatch({ type: 'staged', files: imported })
+      const n = imported.length
+      toast(skipped > 0
+        ? `Imported ${n} ${n === 1 ? 'item' : 'items'} (${skipped} skipped)`
+        : `Imported ${n} ${n === 1 ? 'item' : 'items'} into Staging`)
+    } catch (err) {
+      dispatch({ type: 'uploadDone', key })
+      toastError(err, 'Could not import that link')
+    }
+  }
+
   const onEditStaged = (fileId: string): void => {
     const f = state.staged.find(x => x.id === fileId)
     if (f) setEditorTarget({ file: f })
@@ -519,8 +556,21 @@ export default function App() {
           <Logo />
           <div><h1>Sticker<em>Forge</em></h1><p>video stickers for WhatsApp</p></div>
         </div>
-        {authRequired && (
-          <button className="btn btn-ghost btn-sm" type="button" onClick={() => void signOutUser()}>Sign out</button>
+        {authRequired && user?.isAnonymous && (
+          <div className="account-bar">
+            <span className="status-chip review" title="Your packs stay in this browser until you sign in">Guest</span>
+            <button className="btn btn-primary btn-sm" type="button" onClick={() => setSignInOpen(true)}>
+              Sign in to sync
+            </button>
+          </div>
+        )}
+        {authRequired && user && !user.isAnonymous && (
+          <div className="account-bar">
+            {(user.displayName || user.email) && (
+              <span className="account-label" title={user.email ?? undefined}>{user.displayName || user.email}</span>
+            )}
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => void signOutUser()}>Sign out</button>
+          </div>
         )}
       </header>
 
@@ -566,11 +616,14 @@ export default function App() {
           onBack={() => dispatch({ type: 'closePack' })}
           onRename={() => renamePackByCode(active.code)}
           onAddMedia={() => pickFiles(null)}
+          onImportLink={urlImportOn ? () => void onImportLink() : undefined}
           onAddExisting={() => setPickerOpen(true)}
           onEditStaged={onEditStaged}
           onDiscardStaged={onDiscardStaged}
           onReorder={onReorder}
           onAddAll={() => void addAllShort()}
+          autoArtwork={autoArtwork}
+          onToggleAutoArtwork={() => setAutoArtwork(v => !v)}
           batching={batching}
           onSetPublisher={() => void setPublisher()}
           onSetTray={jobId => void setTray(jobId)}
@@ -627,6 +680,18 @@ export default function App() {
       )}
 
       {linkOpen && <LinkPhone onClose={() => setLinkOpen(false)} />}
+      {signInOpen && (
+        <SignIn
+          guestMode
+          onClose={() => setSignInOpen(false)}
+          onSignedIn={claimed => {
+            loadAll()
+            toast(claimed > 0
+              ? `Signed in — moved ${claimed} ${claimed === 1 ? 'pack' : 'packs'} to your account`
+              : 'Signed in — your packs are now synced')
+          }}
+        />
+      )}
 
       {dragOver && <div className="drop-overlay"><div><Icon name="download" /> Drop media to import</div></div>}
       <input

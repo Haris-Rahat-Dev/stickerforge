@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { probeVideo, probeMedia, assessQuality, detectCrop, SAFE_INPUT } from './probe.js'
 import { extractTray, buildFilters } from './convert.js'
 import { inspectArtwork, prepareArtwork, readArtwork } from './artwork.js'
+import { suggestStickerEmojis } from './emojis.js'
+import { downloadMediaItem, resolveMediaUrls, urlImportEnabled } from './urlimport.js'
 import { convertToAnimatedWebp, encodeSignal, estimateSticker, imageToAnimatedWebp, WebpBudgetError, type WebpResult } from './webp.js'
 import { capFps, maxSrcSpanForSpeed, playRate } from './budget.js'
 import { keptSeconds, normalizeSpans, type Span } from './spans.js'
@@ -18,17 +20,22 @@ import { findMoments, MOMENT_SEARCH_SEC } from './moments.js'
 import { initDb, loadFiles, loadJobs, saveFile, saveJob, removeFile as dbRemoveFile,
   createPack, getPack, listPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
   setPackPublisher, setPackTray, setBuiltSig,
-  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceLinkedAt, unlinkDevice, deviceOwner } from './db.js'
+  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceLinkedAt, unlinkDevice, deviceOwner, transferOwner } from './db.js'
 import { stickerView, normaliseEmojis, dedupeMembership, packSignature, sourceSharedBy } from './sticker.js'
 import { zipStore } from './zip.js'
 import { publish, subscribe, type JobEvent } from './jobfeed.js'
-import { createAuthMiddleware } from './auth.js'
+import { createAuthMiddleware, type IdentityVerifier } from './auth.js'
 import type { Pack, StickerSpec } from './types.js'
 import type { Caption, ConvertSettings, CropRect, FileRecord, FitMode, Job } from './types.js'
 import crypto from 'node:crypto'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..', '..')
+// Load repo-root .env when present (Node 22 built-in; never overrides existing shell/systemd vars).
+const envFile = path.join(ROOT, '.env')
+if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+  try { process.loadEnvFile(envFile) } catch { /* ignore unreadable .env */ }
+}
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
 const UPLOADS = path.join(DATA, 'uploads')
 const OUTPUTS = path.join(DATA, 'outputs')
@@ -59,6 +66,7 @@ const publishJob = (job: Job): void => publish({
   stage: job.stage,
   sizeBytes: job.webpBytes ?? job.sizeBytes,
   spec: job.spec,
+  ...(job.emojis?.length ? { emojis: job.emojis } : {}),
   error: job.error,
   fitSeconds: job.fitSeconds,
 })
@@ -82,7 +90,13 @@ app.use(express.json({ limit: '1mb' }))
 // sf_uid cookie so dogfood works without Firebase. Phone pack GETs stay public.
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
-  namespace Express { interface Request { userId: string } }
+  namespace Express {
+    interface Request {
+      userId: string
+      isAnonymous?: boolean
+      verifyIdentity?: IdentityVerifier
+    }
+  }
 }
 
 app.use('/api', createAuthMiddleware(deviceOwner))
@@ -344,6 +358,8 @@ function parseSettings(body: Record<string, unknown>, rec: FileRecord): ConvertS
     ...(Number(body.minQ) >= 30 ? { minQ: Math.min(70, Math.round(Number(body.minQ))) } : {}),
     ...(boomerang ? { boomerang } : {}),
     ...parseAlpha(body),
+    ...(body.cutOut === true ? { cutOut: true, transparent: true } : {}),
+    ...(body.cleanUp === true ? { cleanUp: true } : {}),
     ...withCaption(body.caption),
   }
 }
@@ -363,6 +379,90 @@ const withCaption = (raw: unknown): { caption?: Caption } => {
   const caption = parseCaption(raw)
   return caption ? { caption } : {}
 }
+
+app.get('/api/config', (_req, res) => {
+  res.json({ urlImport: urlImportEnabled() })
+})
+
+// Merge an anonymous guest session's packs, stickers, and staged files into the
+// caller's signed-in account. Requires a cryptographically verified anonymous token
+// for the source uid so nobody can claim another user's data.
+app.post('/api/account/claim', ah(async (req, res) => {
+  if (req.isAnonymous || !req.verifyIdentity) {
+    res.status(400).json({ error: 'Sign in with a full account before claiming guest packs' })
+    return
+  }
+  const guestToken = typeof req.body?.guestToken === 'string' ? req.body.guestToken : ''
+  if (!guestToken) { res.status(400).json({ error: 'Missing guestToken' }); return }
+  let guest
+  try {
+    guest = await req.verifyIdentity(guestToken)
+  } catch {
+    res.status(401).json({ error: 'Invalid guest token' })
+    return
+  }
+  if (!guest.isAnonymous) {
+    res.status(403).json({ error: 'Only anonymous guest sessions can be claimed' })
+    return
+  }
+  if (guest.uid === req.userId) {
+    res.json({ claimed: { packs: 0, jobs: 0, files: 0 } })
+    return
+  }
+  const claimed = transferOwner(guest.uid, req.userId)
+  for (const f of files.values()) { if (f.owner === guest.uid) f.owner = req.userId }
+  for (const j of jobs.values()) { if (j.owner === guest.uid) j.owner = req.userId }
+  res.json({ claimed })
+}))
+
+app.post('/api/import-url', ah(async (req, res) => {
+  if (!urlImportEnabled()) {
+    res.status(403).json({ error: 'Link import is disabled on this server' })
+    return
+  }
+  const raw = typeof req.body?.url === 'string' ? req.body.url : ''
+  let items
+  try {
+    items = await resolveMediaUrls(raw)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Could not read that link' })
+    return
+  }
+  const imported: Array<Omit<FileRecord, 'path'>> = []
+  let skipped = 0
+  let lastError = ''
+  for (const item of items) {
+    const remaining = STAGED_QUOTA_BYTES - stagedBytes(req.userId)
+    let saved: { filePath: string; id: string; originalName: string; sizeBytes: number } | null = null
+    try {
+      saved = await downloadMediaItem(item, UPLOADS, remaining)
+      const { meta, kind } = await probeMedia(saved.filePath)
+      const record: FileRecord = {
+        id: saved.id,
+        owner: req.userId,
+        kind,
+        originalName: saved.originalName,
+        path: saved.filePath,
+        sizeBytes: saved.sizeBytes,
+        meta,
+        quality: assessQuality(meta, kind),
+      }
+      files.set(record.id, record)
+      saveFile(record)
+      const { path: _path, ...safeRecord } = record
+      imported.push(safeRecord)
+    } catch (err) {
+      if (saved?.filePath) fs.rmSync(saved.filePath, { force: true })
+      skipped++
+      lastError = err instanceof Error ? err.message : 'Import failed'
+    }
+  }
+  if (!imported.length) {
+    res.status(400).json({ error: lastError || 'Could not import any media from that link' })
+    return
+  }
+  res.json({ files: imported, skipped })
+}))
 
 app.post('/api/upload', reserveUpload, upload.single('file'), ah(async (req, res) => {
   try {
@@ -529,12 +629,11 @@ app.get('/api/cropdetect/:id', ah(async (req, res) => {
   res.json(rec.suggestedCrop)
 }))
 
-/** Which of Cut out and Clean up the editor should suggest for this picture. */
+/** Which of Cut out and Clean up the editor should suggest for this picture or clip. */
 app.get('/api/artwork/:id', ah(async (req, res) => {
   const rec = ownedFile(req, req.params.id)
   if (!rec) { res.status(404).json({ error: 'Not found' }); return }
   const none = { cutOut: false, cleanUp: false }
-  if (rec.kind !== 'image') { res.json(none); return }
   res.json(await probeQueue.run(async () => inspectArtwork(await readArtwork(rec.path, null))).catch(() => none))
 }))
 
@@ -567,6 +666,8 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
   // What is encoded, and what the tray icon is made from: the upload, or the artwork that
   // Cut out and Clean up made of it, which lives in a temp folder until the job is over.
   let art = { inputPath: rec.path, settings }
+  let trayKind = rec.kind
+  let trayOverlay: string | null = overlayOf(settings)
   let artDir: string | null = null
   const task = rec.kind === 'image'
     ? async () => {
@@ -584,16 +685,27 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
     : async () => {
         job.stage = 'webp'
         publishJob(job)
+        let trayOutPath: string | null = null
+        if (settings.cutOut || settings.cleanUp) {
+          artDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-webp-art-'))
+          trayOutPath = path.join(artDir, 'tray-src.png')
+        }
         // WhatsApp WebP from the original, not the VP9 WebM — a second lossy
         // generation was the pixelation. Settings apply once here.
         const webp = await convertToAnimatedWebp({
           inputPath: rec.path, outPath: outputPath, ...settings,
           overlayPath: overlayOf(settings),
+          trayOutPath,
         }, (p, stage) => {
           job.progress = p
           job.stage = stage
           publishJob(job)
         })
+        if (trayOutPath && fs.existsSync(trayOutPath)) {
+          art = { inputPath: trayOutPath, settings: { ...settings, crop: null, fit: 'contain', transparent: true, border: false, key: undefined } }
+          trayKind = 'image'
+          trayOverlay = null
+        }
         job.webpBytes = webp.sizeBytes
         job.webpFps = webp.fps
         job.spec = specOf(webp)
@@ -613,7 +725,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
       return
     }
     const trayPath = path.join(TRAYS, `${jobId}.png`)
-    await extractTray(art.inputPath, trayPath, art.settings, rec.kind, overlayOf(settings))
+    await extractTray(art.inputPath, trayPath, art.settings, trayKind, trayOverlay)
     // A cancel/discard can arrive while the tray is extracted, when the job is still
     // 'running' — discardSticker has already dropped it from the map and disk, so
     // finishing here would resurrect a job whose output no longer exists. Read the map
@@ -626,6 +738,14 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
       return
     }
     job.trayPath = fs.existsSync(trayPath) ? trayPath : null
+    if (!job.emojis?.length) {
+      const suggested = await suggestStickerEmojis({
+        trayPath: job.trayPath,
+        name: rec.originalName,
+        captionText: settings.caption?.text,
+      }).catch(() => null)
+      if (suggested?.emojis.length) job.emojis = suggested.emojis
+    }
     job.status = 'done'
     job.progress = 1
     job.sizeBytes = result.sizeBytes
@@ -1075,6 +1195,24 @@ app.patch('/api/sticker/:jobId', (req, res) => {
   saveJob(job)
   res.json(stickerView(job, files.get(job.fileId)))
 })
+
+app.post('/api/sticker/:jobId/suggest-emojis', ah(async (req, res) => {
+  const job = ownedJob(req, req.params.jobId)
+  if (!job) { res.status(404).json({ error: 'Not found' }); return }
+  if (job.status !== 'done') { res.status(409).json({ error: 'This sticker is still encoding' }); return }
+  const src = files.get(job.fileId)
+  const suggested = await suggestStickerEmojis({
+    trayPath: job.trayPath,
+    name: src?.originalName ?? job.name,
+    captionText: job.settings.caption?.text,
+  })
+  if (req.body?.apply === true) {
+    job.emojis = suggested.emojis
+    jobs.set(job.id, job)
+    saveJob(job)
+  }
+  res.json(suggested)
+}))
 
 // Set the ordered membership (one job per sticker). Only the caller's finished jobs.
 app.put('/api/packs/:code/stickers', (req, res) => {

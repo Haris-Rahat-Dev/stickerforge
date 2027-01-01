@@ -11,6 +11,8 @@ export interface JobEvent {
   fitSeconds?: number
   /** Present once the WebP has been measured; absent while it is still encoding. */
   spec?: StickerSpec
+  /** Auto-suggested WhatsApp search emojis once the tray frame is ready. */
+  emojis?: string[]
 }
 
 // In-process fan-out, one set of listeners per job. Encodes are already in-process

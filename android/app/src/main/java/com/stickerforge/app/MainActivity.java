@@ -527,9 +527,11 @@ public class MainActivity extends AppCompatActivity
     private void handleShare(Intent intent) {
         if (intent == null) return;
         List<Uri> uris = new ArrayList<>();
+        String sharedText = null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             Uri one = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (one != null) uris.add(one);
+            else sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
         } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
             ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (many != null) uris.addAll(many);
@@ -538,10 +540,34 @@ public class MainActivity extends AppCompatActivity
         }
         // Handled once: a rotation or relaunch must not upload the same clips again.
         setIntent(new Intent(this, MainActivity.class));
-        if (uris.isEmpty()) return;
+        if (uris.isEmpty() && (sharedText == null || sharedText.trim().isEmpty())) return;
         String token = prefs.getString(PREF_DEVICE, null);
         if (token == null) {
             showShareStatus(R.drawable.ic_alert, R.color.sf_red, getString(R.string.share_not_linked));
+            return;
+        }
+        if (uris.isEmpty()) {
+            final String textToImport = sharedText;
+            showShareStatus(R.drawable.ic_download, R.color.sf_ink, getString(R.string.share_importing_link));
+            new Thread(() -> {
+                int imported = 0;
+                String failure = null;
+                try {
+                    imported = ShareUploader.importUrl(textToImport, token);
+                } catch (ShareUploader.NotLinked e) {
+                    failure = getString(R.string.share_not_linked);
+                } catch (Exception e) {
+                    failure = getString(R.string.share_failed, e.getMessage());
+                }
+                final int done = imported;
+                final String error = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (error == null) showShareStatus(R.drawable.ic_check, R.color.sf_green_text, getString(R.string.share_done, done));
+                    else showShareStatus(R.drawable.ic_alert, R.color.sf_red, error);
+                    Toast.makeText(this, error == null ? getString(R.string.share_done, done) : error, Toast.LENGTH_LONG).show();
+                });
+            }).start();
             return;
         }
         showShareStatus(R.drawable.ic_download, R.color.sf_ink, getString(R.string.share_uploading, 1, uris.size()));

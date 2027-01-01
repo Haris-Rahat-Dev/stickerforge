@@ -79,7 +79,9 @@ test('a linked phone token reaches the upload route and nothing else', () => {
     return { status, uid: (req as unknown as { userId?: string }).userId }
   }
   assert.deepEqual(call('POST', '/upload', 'good'), { status: 200, uid: 'owner-1' })
+  assert.deepEqual(call('POST', '/import-url', 'good'), { status: 200, uid: 'owner-1' })
   assert.equal(call('POST', '/upload', 'stolen').status, 401)
+  assert.equal(call('POST', '/import-url', 'stolen').status, 401)
   assert.equal(call('GET', '/files', 'good').status, 401)
   assert.equal(call('POST', '/packs/abc/build', 'good').status, 401)
 })

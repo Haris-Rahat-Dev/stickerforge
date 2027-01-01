@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, suggestArtwork, type Moment, type SeamLabel, type SeamPlan } from '../api.js'
+import { videoUrl, filmstripUrl, convert, detectCrop, watchJob, estimate, discardDraft, EncodeError, planSeams, suggestArtwork, suggestStickerEmojis, type Moment, type SeamLabel, type SeamPlan } from '../api.js'
 import type { ConvertRequest, ConvertSettings, CropRect, EstimateResult, FileRecord, FitMode, StickerSpec } from '../types.js'
 import { capFps, fpsChoices, MAX_STICKER_SEC, nextFitLength, playRate } from '../budget.js'
-import { FIT_ATTEMPTS, LONG_FPS, fitBestMoment, fitPresetLength, hasAlpha, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
+import { FIT_ATTEMPTS, LONG_FPS, applyArtworkOptions, fitBestMoment, fitPresetLength, hasAlpha, needsFraming as framingNeeded, presetRequest, squareCrop } from '../preset.js'
 import { renderCaption, type CaptionArt, type CaptionPos } from '../caption.js'
 import EmojiPicker from './EmojiPicker.jsx'
 import { keptSeconds, normalizeSpans, splitAt, type Span } from '../spans.js'
@@ -116,13 +116,16 @@ export default function Editor({
   const [bg, setBg] = useState<Background>(was ? (was.key ? 'key' : was.transparent ? 'clear' : 'solid') : alphaSource ? 'clear' : 'solid')
   const [keyColor, setKeyColor] = useState(was?.key?.color ?? '#00ff00')
   const [keySim, setKeySim] = useState(was?.key?.similarity ?? 0.15)
-  // Images only. The server draws both, so switching one makes the real sticker straight away.
+  // The server draws both, so switching one on an image encodes straight away; on clips
+  // in Short/Long the preset re-encodes, and in Custom it waits for Generate.
   const [cutOut, setCutOut] = useState(!!was?.cutOut)
   const [cleanUp, setCleanUp] = useState(!!was?.cleanUp)
   const [artTick, setArtTick] = useState(0)
   const [suggested, setSuggested] = useState({ cutOut: false, cleanUp: false })
 
   const [emojis, setEmojis] = useState<string[]>(initial?.emojis.length ? initial.emojis : ['😂'])
+  const emojisTouched = useRef(Boolean(initial?.emojis.length))
+  const [suggestingEmojis, setSuggestingEmojis] = useState(false)
   // Caption: typed text and position; `caption` is the rendered bitmap that both the
   // preview and the encode use, re-rendered when the text, position or border changes.
   const [captionText, setCaptionText] = useState(was?.caption?.text ?? '')
@@ -178,7 +181,7 @@ export default function Editor({
   // The caption the current preset encode was started with.
   const presetCaption = useRef('')
   const presetReq = (m: EditorMode, start: number, len: number): ConvertRequest =>
-    ({ ...presetRequest(file, presetFps(m), start, len), ...captionPart })
+    applyArtworkOptions({ ...presetRequest(file, presetFps(m), start, len), ...captionPart }, { cutOut, cleanUp })
   const fit: FitMode = pad ? 'contain' : 'cover'
   const customReq: ConvertRequest = {
     fileId: file.id, start: spans[0].start, end: spans[spans.length - 1].end, spans,
@@ -222,6 +225,7 @@ export default function Editor({
         if (runRef.current === ticket) setBusy({ progress: e.progress, stage: e.stage })
       })
       if (runRef.current !== ticket) return null
+      if (!emojisTouched.current && done.emojis?.length) setEmojis(done.emojis)
       return { jobId: id, key: settingsKey(req), cap: req.caption ? `${req.caption.text}|${req.caption.pos}|${req.caption.png.length}` : '', spec: done.spec, sizeBytes: done.sizeBytes }
     } catch (err) {
       // A failed encode is never persisted; nothing left to discard.
@@ -314,7 +318,7 @@ export default function Editor({
     })()
     return () => { runRef.current++ }
     // presetTick is the "window released" signal; presetStart alone changes mid-drag.
-  }, [mode, presetTick, file.id, isImage, duration]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, presetTick, file.id, isImage, duration, cutOut, cleanUp]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const generate = async (): Promise<void> => {
     // Sticker seconds (kept / speed) — the cap is on the sticker. Checking the raw kept
@@ -337,11 +341,10 @@ export default function Editor({
   }, [artTick]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!isImage) return
     let live = true
     void suggestArtwork(file.id).then(s => { if (live) setSuggested(s) }).catch(() => {})
     return () => { live = false }
-  }, [file.id, isImage])
+  }, [file.id])
 
   const addToPack = async (): Promise<void> => {
     if (!draft || !fresh || committing) return
@@ -998,8 +1001,24 @@ export default function Editor({
           }
 
           <div className="fps-row">
-            <span className="ctl-label">Emojis</span>
-            <EmojiPicker value={emojis} onChange={setEmojis} />
+            <span className="ctl-label">
+              Emojis
+              {draft?.jobId && !busy && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm est-inline"
+                  disabled={suggestingEmojis}
+                  onClick={() => {
+                    setSuggestingEmojis(true)
+                    void suggestStickerEmojis(draft.jobId)
+                      .then(r => { if (r.emojis.length) { emojisTouched.current = true; setEmojis(r.emojis) } })
+                      .catch(err => toastError(err, 'Could not suggest emojis'))
+                      .finally(() => setSuggestingEmojis(false))
+                  }}
+                >{suggestingEmojis ? 'Suggesting…' : 'Auto-suggest'}</button>
+              )}
+            </span>
+            <EmojiPicker value={emojis} onChange={next => { emojisTouched.current = true; setEmojis(next) }} />
           </div>
 
           {fresh && draft?.spec && !busy && (
@@ -1066,7 +1085,7 @@ export default function Editor({
             </div>
           )}
 
-          {isImage && (
+          {(isImage || mode === 'custom' || suggested.cutOut || suggested.cleanUp || cutOut || cleanUp) && (
             <div className="fps-row">
               <span className="ctl-label">Artwork</span>
               <div className="seg">
@@ -1076,7 +1095,7 @@ export default function Editor({
                     className={`seg-btn ${on ? 'active' : ''}`}
                     aria-pressed={on}
                     disabled={!!busy}
-                    onClick={() => { set(!on); setArtTick(n => n + 1) }}
+                    onClick={() => { set(!on); if (isImage) setArtTick(n => n + 1) }}
                   >{label}{hint && !on ? ' · suggested' : ''}</button>
                 ))}
               </div>

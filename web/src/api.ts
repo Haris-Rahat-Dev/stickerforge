@@ -33,6 +33,18 @@ export function uploadFile(file: File, onProgress?: (p: number) => void): Promis
   })
 }
 
+export async function getServerConfig(): Promise<{ urlImport: boolean }> {
+  return packJson('/api/config', 'GET')
+}
+
+export async function claimGuestAccount(guestToken: string): Promise<{ claimed: { packs: number; jobs: number; files: number } }> {
+  return packJson('/api/account/claim', 'POST', { guestToken })
+}
+
+export async function importFromUrl(url: string): Promise<{ files: FileRecord[]; skipped: number }> {
+  return packJson('/api/import-url', 'POST', { url })
+}
+
 export async function listFiles(): Promise<FileRecord[]> {
   return packJson('/api/files', 'GET')
 }
@@ -297,6 +309,8 @@ export interface JobEvent {
   fitSeconds?: number
   /** Measured properties of the finished WebP; absent until the encode is verified. */
   spec?: StickerSpec
+  /** Auto-suggested WhatsApp search emojis once the tray frame is ready. */
+  emojis?: string[]
 }
 
 export async function deleteSticker(jobId: string): Promise<void> {
@@ -312,6 +326,10 @@ export async function setStickerEmojis(jobId: string, emojis: string[]): Promise
   })
   if (!res.ok) throw new Error('Could not set emojis')
   return res.json()
+}
+
+export async function suggestStickerEmojis(jobId: string): Promise<{ emojis: string[]; source: 'gemini' | 'text' | 'default' }> {
+  return packJson(`/api/sticker/${jobId}/suggest-emojis`, 'POST', {})
 }
 
 export const listStickers = (): Promise<StickerView[]> => packJson('/api/stickers', 'GET')

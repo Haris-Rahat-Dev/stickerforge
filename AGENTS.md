@@ -27,7 +27,7 @@ npm run test:e2e     # assertions; needs SAMPLE_A/B in ~/Downloads (see scripts/
 
 ## Accounts
 
-Firebase Auth on the **Spark (free)** plan when configured. Browser holds the session (`firebase` web SDK); every `/api` request carries `Authorization: Bearer <id token>` (media/SSE use `?token=`). Server verifies with **`firebase-admin`** + a service-account JSON (`FIREBASE_SERVICE_ACCOUNT`). See `.env.example`.
+Firebase Auth on the **Spark (free)** plan when configured. New visitors start silently in an anonymous Firebase guest session (`signInAnonymously`) so there is no forced login wall, and can click **Sign in to sync** to link in-place (`linkWithPopup`/`linkWithCredential`, keeping the same `uid`) or merge guest packs into an existing account via `POST /api/account/claim` (`transferOwner` in `db.ts`). Browser holds the session (`firebase` web SDK); every `/api` request carries `Authorization: Bearer <id token>` (media/SSE use `?token=`). Server verifies with **`firebase-admin`** + a service-account JSON (`FIREBASE_SERVICE_ACCOUNT`). See `.env.example`.
 
 **If `FIREBASE_SERVICE_ACCOUNT` is unset**, the server falls back to anonymous `sf_uid` cookies and the web build skips the sign-in screen — so dogfood/deploy still works while a Firebase project is unavailable. Flip to Firebase later by setting the env vars and rebuilding the web app.
 
@@ -66,7 +66,9 @@ server/src/
   convert.ts         shared crop/fit/border filter chain + tray frame extraction
   budget.ts          caps, fps/quality ladder, two-point size curve (planLadder)
   moments.ts         best few windows of a clip (lively + loops back), from the seam fingerprints
-  artwork.ts         Cut out / Clean up for still images, on raw pixels
+  artwork.ts         Cut out / Clean up for still images and animated clips, on raw pixels
+  emojis.ts          Auto-suggested sticker emojis (Gemini Flash on 96×96 tray + local fallback)
+  urlimport.ts       SSRF-safe URL import (direct media + X/Twitter posts), feature-flagged
   webp.ts            ffmpeg frames → img2webp mixed/delta animated WebP
   jobfeed.ts         in-process job event bus (SSE fan-out)
   sticker.ts         derived editability, StickerView, emoji normalization
@@ -109,7 +111,7 @@ Preview **must** match the encode: square crop on the stage, trim loop, white in
 
 **Transparency** (`transparent`, `key` in `ConvertSettings`; `framingFilters()` in `convert.ts`). Sources with an alpha pixel format (PNG, GIF, palette) default to it; everything else stays on black unless asked. Scaling happens on premultiplied alpha, or the hidden colour of see-through pixels bleeds into a halo. "Remove a colour" is ffmpeg's `colorkey`, repeated pixel for pixel in `web/src/colorkey.ts` for the live preview — keep `KEY_BLEND` equal in both. It removes the colour everywhere, not only the backdrop; there is no subject cutout. `spec.alpha` is read from the encoded file. libwebp crops a see-through sticker's first frame to its visible part, so `firstFramePng()` puts it back on the canvas before anything measures it.
 
-**Cut out and Clean up** (images only; `cutOut`, `cleanUp` in `ConvertSettings`; `server/src/artwork.ts`). Both run on raw pixels in Node ahead of the normal framing and encode, because ffmpeg cannot flood a background inwards from the edges. `prepareArtwork()` returns a temp PNG that stands in for the upload, for the tray too. Cut out removes only backdrop that touches the picture's edge (so white eyes and teeth stay), adds a white outline, joins neighbouring outlines, and trims to fill; it refuses a picture whose border isn't mostly one colour. Clean up is a Kuwahara filter plus unsharp, for drawings: photos look painted. Switching either in the editor encodes at once, so the preview is the real sticker and there is no browser twin to keep in step. `GET /api/artwork/:id` only suggests; `SOFT_EDGE` was measured (small art blown up to 2048px scores 0.13–0.16, cleaned 0.22+). Pixel loops yield every 64 rows so the one-thread server stays responsive.
+**Cut out and Clean up** (still images and animated clips; `cutOut`, `cleanUp` in `ConvertSettings`; `server/src/artwork.ts`). Both run on raw pixels in Node ahead of the normal framing and encode, because ffmpeg cannot flood a background inwards from the edges. For images, `prepareArtwork()` returns a temp PNG that stands in for the upload, for the tray too. For animated clips (`processAnimatedArtwork()`), repeated poses (e.g. alternating reaction GIFs) are clustered and averaged to remove noise and cut work, each unique pose is cleaned/cut out at 512px, and all frames are trimmed to their shared union bounding box so nothing jitters or changes scale; frame 1 is saved for the tray. Cut out removes only backdrop that touches the picture's edge (so white eyes and teeth stay), adds a white outline, joins neighbouring outlines, and trims to fill; it refuses media whose border isn't mostly one colour. Clean up is a Kuwahara filter plus unsharp, for drawings: photos look painted. `GET /api/artwork/:id` suggests per file; Staging's **Auto cut out & clean up** toggle applies those suggestions during **Add all as Short**. Pixel loops yield every 64 rows so the one-thread server stays responsive.
 
 **Reordering.** Each tile has a grip that works by touch, pen, mouse and arrow keys/Home/End; mice can also drag the tile. The new order shows at once and falls back if the save fails.
 
@@ -151,7 +153,7 @@ Sources are deleted **only after** `manifest.json` exists on disk. A failed buil
 
 A sticker may belong to several packs. Membership is deduped by **jobId**, not fileId — the old fileId dedupe collapsed two legitimate trims of one source, and replace-in-place now covers the stale-job case it was protecting against.
 
-Per-sticker emojis (1–3, WhatsApp's limit) live in the job record's JSON and are written into the manifest at build time, so changing them needs a rebuild to reach the phone. `normaliseEmojis()` in `sticker.ts` enforces the range on the way in.
+Per-sticker emojis (1–3, WhatsApp's limit) live in the job record's JSON and are written into the manifest at build time, so changing them needs a rebuild to reach the phone. `normaliseEmojis()` in `sticker.ts` enforces the range on the way in. On encode completion, `suggestStickerEmojis()` (`server/src/emojis.ts`) automatically populates emojis using Gemini Flash on the 96×96 tray thumbnail when `GEMINI_API_KEY` is set (header `x-goog-api-key`), falling back to caption/filename keywords and then `😂`; `POST /api/sticker/:jobId/suggest-emojis` also lets the editor re-suggest on demand.
 
 **All stickers** is a third route listing every sticker you own, with client-side search over name, emojis, and containing pack names. Deleting there removes the sticker from every pack; removing from a pack canvas only drops the membership and lets the reference count decide.
 
@@ -161,7 +163,7 @@ Per-sticker emojis (1–3, WhatsApp's limit) live in the job record's JSON and a
 - **Tray + publisher** are per pack (`tray_job`, `publisher`); tray falls back to the first sticker with a tray.
 - **Downloads:** `GET /api/output/webp/:jobId?download=1`, `GET /api/packs/:code/download` (zip, owner-only).
 - **Captions** work in every mode: a preset re-encodes ~1s after the caption settles, and its result is only addable while it carries the caption as typed (`Draft.cap`). They are drawn in the browser (`web/src/caption.ts`) to a 512² PNG, stored content-addressed in `data/captions/`, and overlaid by ffmpeg (`overlay=0:0`) — the VM's ffmpeg has no `drawtext`, and this keeps preview and encode pixel-identical.
-- **Phone share upload.** `POST /api/link` returns `stickerforge://link/<token>` (shown as a QR). The Android app stores it and sends gallery shares to `POST /api/upload` with `Authorization: Device <token>` — the only route that token opens. Relinking retires the previous token, so the web drawer never links on open: it reads `GET /api/link` (linked or not, since when) and only mints a token on an explicit, confirmed button; `DELETE /api/link` unlinks. A phone upload has nothing to announce it, so while a pack is open the web polls `GET /api/files` every 10s (and on focus) and rehydrates the shelf when a new id appears. The app shows the server's own `error` text for a refused upload, and "N of M sent" when only some went through. Testing with `adb am start -a SEND` fails on MediaStore URIs (shell can't grant read); share from the real gallery.
+- **Phone share upload & Link-to-Staging.** `POST /api/link` returns `stickerforge://link/<token>` (shown as a QR). The Android app stores it and sends gallery shares to `POST /api/upload` and shared post/media links (`ACTION_SEND` `text/plain`) to `POST /api/import-url` with `Authorization: Device <token>` — the only two routes that token opens. Web users can also paste a direct media URL or X/Twitter post link via **Import link** (`server/src/urlimport.ts`, SSRF-checked across DNS and redirects, 50 MB / 20 item caps, disabled when `ENABLE_URL_IMPORT=0`, optional official X API via `X_BEARER_TOKEN`). Relinking retires the previous token, so the web drawer never links on open: it reads `GET /api/link` (linked or not, since when) and only mints a token on an explicit, confirmed button; `DELETE /api/link` unlinks. A phone upload has nothing to announce it, so while a pack is open the web polls `GET /api/files` every 10s (and on focus) and rehydrates the shelf when a new id appears. The app shows the server's own `error` text for a refused upload, and "N of M sent" when only some went through. Testing with `adb am start -a SEND` fails on MediaStore URIs (shell can't grant read); share from the real gallery.
 
 ## Verified output, not requested output
 
@@ -219,7 +221,7 @@ This is what caught the single-frame defect below, and it is cheap (two 512² ff
 - Prefer Cursor Automations over local LaunchAgents/nohup for recurring OCI capacity retries.
 - For simple automations, prefer the cheapest standard model (Composer 2.5), not Fast variants.
 - When Always Free Ampere capacity appears, launch and hold the VM — do not only notify.
-- Push this repo with the Haris-Rahat-Dev GitHub account. Workflow for any commit/push here: `gh auth switch --user Haris-Rahat-Dev` → commit → push, then `gh auth switch --user Haris-Rahat` (the default) to leave the active account unchanged so other repos/workflows aren't affected. Do not add a Claude co-author / attribution line to commit messages.
+- Push this repo with the Haris-Rahat-Dev GitHub account. Just commit and push; never run `gh auth switch`. The SSH remote already pushes as that account, and `~/.local/bin/gh` picks it for `gh` commands in this folder. Do not add a Claude co-author / attribution line to commit messages.
 - Prefer Tailscale private access for the hosted app; keep public HTTP closed when Tailscale is up.
 - Prefer generic host/device copy in UI and docs — no Mac- or USB-specific wording.
 - For the Ampere Cursor Automation, put OCI credentials as Runtime Secrets on the selected Cloud Environment (not Build Secrets); redacted values still mean present.

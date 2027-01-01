@@ -30,11 +30,12 @@ const PATHS: Record<string, () => ReactNode> = {
   loop: () => <path d="M7 9a3 3 0 1 0 0 6c2 0 3.5-1.5 5-3s3-3 5-3a3 3 0 1 1 0 6c-2 0-3.5-1.5-5-3s-3-3-5-3z" />,
   grip: () => <path d="M9 5.5v.01M15 5.5v.01M9 12v.01M15 12v.01M9 18.5v.01M15 18.5v.01" strokeWidth="3.4" strokeLinecap="round" />,
   info: () => <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.2v.6" /></>,
+  link: () => <><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.5 5.43" /><path d="M14 11a5 5 0 0 0-7.07 0L4.8 13.12a5 5 0 0 0 7.07 7.07l1.62-1.62" /></>,
 }
 
 export type IconName = 'plus' | 'x' | 'back' | 'check' | 'bolt' | 'refresh' | 'download' | 'phone' | 'box'
   | 'copy' | 'scissors' | 'search' | 'lock' | 'star' | 'grid' | 'play' | 'pause' | 'chevLeft' | 'chevRight'
-  | 'loop' | 'info' | 'grip'
+  | 'loop' | 'info' | 'grip' | 'link'
 
 /** Decorative by default: the button or label next to it carries the meaning. */
 export function Icon({ name, label }: { name: IconName; label?: string }) {
