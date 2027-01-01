@@ -13,12 +13,14 @@ import {
   removeJob,
   createPack,
   listPacks,
+  listExpiredGuestPacks,
   setPackStickers,
   countPacksWithJob,
   removeJobFromAllPacks,
   linkDevice,
   deviceOwner,
   transferOwner,
+  markOwnerPermanent,
 } from '../src/db.ts'
 import { isEditable, dedupeMembership, stickerView, sourceSharedBy } from '../src/sticker.ts'
 import type { FileRecord, Job } from '../src/types.ts'
@@ -184,4 +186,25 @@ test('transferOwner moves packs, files, jobs, and device link atomically', () =>
   assert.equal(loadFiles().find(x => x.id === 'fguest')?.owner, 'signed-1')
   assert.equal(loadJobs().find(x => x.id === 'jguest')?.owner, 'signed-1')
   assert.equal(deviceOwner(token), 'signed-1')
+})
+
+test('listExpiredGuestPacks finds old guest packs and markOwnerPermanent protects linked accounts', () => {
+  const now = 1_700_000_000_000
+  const oldGuest = createPack('anon-a', 'Old Guest', true, now - 72 * 3600 * 1000)
+  const freshGuest = createPack('anon-b', 'Fresh Guest', true, now - 6 * 3600 * 1000)
+  const permPack = createPack('perm-c', 'Perm', false, now - 100 * 3600 * 1000)
+
+  const cutoff = now - 48 * 3600 * 1000
+  const expiredCodes = listExpiredGuestPacks(cutoff).map(p => p.code)
+  assert.equal(expiredCodes.includes(oldGuest.code), true)
+  assert.equal(expiredCodes.includes(freshGuest.code), false)
+  assert.equal(expiredCodes.includes(permPack.code), false)
+
+  // Linking anon-a in-place clears its guest flag so it is no longer eligible for expiry.
+  saveFile({ ...file('f-anon-a'), owner: 'anon-a', guest: true, createdAt: now - 72 * 3600 * 1000 })
+  saveJob({ ...job('j-anon-a', 'f-anon-a'), owner: 'anon-a', guest: true })
+  markOwnerPermanent('anon-a')
+  assert.equal(listExpiredGuestPacks(cutoff).some(p => p.code === oldGuest.code), false)
+  assert.equal(loadFiles().find(f => f.id === 'f-anon-a')?.guest, undefined)
+  assert.equal(loadJobs().find(j => j.id === 'j-anon-a')?.guest, undefined)
 })

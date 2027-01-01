@@ -31,6 +31,7 @@ import StickerPicker from './components/StickerPicker.jsx'
 import LoadFailed from './components/LoadFailed.jsx'
 import LinkPhone from './components/LinkPhone.jsx'
 import SignIn from './components/SignIn.jsx'
+import LegalModal, { type LegalDoc } from './components/LegalModal.jsx'
 import { authRequired, signOutUser, type AuthUser } from './auth.js'
 import { ask, askText, toast, toastError } from './ui.jsx'
 import { Icon, Logo } from './icons.jsx'
@@ -48,6 +49,9 @@ export default function App({ user }: { user?: AuthUser }) {
   const [batching, setBatching] = useState(false)
   const [autoArtwork, setAutoArtwork] = useState(false)
   const [urlImportOn, setUrlImportOn] = useState(true)
+  const [guestTtlHours, setGuestTtlHours] = useState(0)
+  const [contactEmail, setContactEmail] = useState<string | undefined>(undefined)
+  const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
   const [editorTarget, setEditorTarget] = useState<{ file: FileRecord; replaceAt?: number; initial?: EditorInitial } | null>(null)
   const replaceIndexRef = useRef<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -109,7 +113,11 @@ export default function App({ user }: { user?: AuthUser }) {
   // Packs and uploads in parallel: the canvas then opens complete.
   const loadAll = (): void => {
     dispatch({ type: 'packsFetch', failed: false })
-    void getServerConfig().then(c => setUrlImportOn(c.urlImport)).catch(() => {})
+    void getServerConfig().then(c => {
+      setUrlImportOn(c.urlImport)
+      setGuestTtlHours(c.guestTtlHours ?? 0)
+      setContactEmail(c.contactEmail)
+    }).catch(() => {})
     if (state.route === 'pack' && state.activeCode) { void hydrateShelf(state.activeCode); return }
     void refreshPacks()
     void listFiles().then(files => dispatch({ type: 'setFiles', files })).catch(() => {})
@@ -164,6 +172,7 @@ export default function App({ user }: { user?: AuthUser }) {
       setPickerOpen(false)
       setLinkOpen(false)
       setSignInOpen(false)
+      setLegalDoc(null)
       const at = parsePath(window.location.pathname)
       if (at.route === 'pack' && at.code) openPack(at.code)
       else dispatch({ type: at.route === 'stickers' ? 'openStickers' : 'closePack' })
@@ -558,7 +567,10 @@ export default function App({ user }: { user?: AuthUser }) {
         </div>
         {authRequired && user?.isAnonymous && (
           <div className="account-bar">
-            <span className="status-chip review" title="Your packs stay in this browser until you sign in">Guest</span>
+            <span
+              className="status-chip review"
+              title={guestTtlHours ? `Guest packs expire after ${guestTtlHours}h — sign in to save permanently` : 'Your packs stay in this browser until you sign in'}
+            >{guestTtlHours ? `Guest · ${guestTtlHours}h` : 'Guest'}</span>
             <button className="btn btn-primary btn-sm" type="button" onClick={() => setSignInOpen(true)}>
               Sign in to sync
             </button>
@@ -715,6 +727,21 @@ export default function App({ user }: { user?: AuthUser }) {
           onAddedToPack={onCommitted}
         />
       )}
+      {legalDoc && (
+        <LegalModal
+          doc={legalDoc}
+          guestTtlHours={guestTtlHours}
+          contactEmail={contactEmail}
+          onClose={() => setLegalDoc(null)}
+        />
+      )}
+      <footer className="site-footer">
+        <button type="button" className="footer-link" onClick={() => setLegalDoc('terms')}>Terms</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" className="footer-link" onClick={() => setLegalDoc('privacy')}>Privacy</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" className="footer-link" onClick={() => setLegalDoc('takedown')}>Takedown</button>
+      </footer>
     </div>
   )
 }

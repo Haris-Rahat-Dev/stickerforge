@@ -18,22 +18,23 @@ import { reapOrphans } from './reap.js'
 import { clipPrints, planSeams, seamFps } from './seams.js'
 import { findMoments, MOMENT_SEARCH_SEC } from './moments.js'
 import { initDb, loadFiles, loadJobs, saveFile, saveJob, removeFile as dbRemoveFile,
-  createPack, getPack, listPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
+  createPack, getPack, listPacks, listExpiredGuestPacks, renamePack, deletePack, setPackStickers, bumpPackVersion,
   setPackPublisher, setPackTray, setBuiltSig,
-  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceLinkedAt, unlinkDevice, deviceOwner, transferOwner } from './db.js'
+  countPacksWithJob, removeJobFromAllPacks, removeJob as dbRemoveJob, linkDevice, deviceLinkedAt, unlinkDevice, deviceOwner, transferOwner, markOwnerPermanent } from './db.js'
 import { stickerView, normaliseEmojis, dedupeMembership, packSignature, sourceSharedBy } from './sticker.js'
 import { zipStore } from './zip.js'
 import { publish, subscribe, type JobEvent } from './jobfeed.js'
-import { createAuthMiddleware, type IdentityVerifier } from './auth.js'
+import { createAuthMiddleware, resolveAuthMode, type IdentityVerifier } from './auth.js'
+import { createRateLimiter, securityHeaders } from './ratelimit.js'
 import type { Pack, StickerSpec } from './types.js'
 import type { Caption, ConvertSettings, CropRect, FileRecord, FitMode, Job } from './types.js'
 import crypto from 'node:crypto'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..', '..')
-// Load repo-root .env when present (Node 22 built-in; never overrides existing shell/systemd vars).
+// Load repo-root .env when present (Node 22 built-in; skipped in e2e tests, never overrides existing env).
 const envFile = path.join(ROOT, '.env')
-if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+if (process.env.FIREBASE_E2E_BYPASS !== '1' && fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
   try { process.loadEnvFile(envFile) } catch { /* ignore unreadable .env */ }
 }
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -83,6 +84,12 @@ process.on('uncaughtException', err => {
 })
 
 const app = express()
+const TRUST_PROXY = process.env.TRUST_PROXY?.trim()
+if (TRUST_PROXY) {
+  app.set('trust proxy', /^\d+$/.test(TRUST_PROXY) ? Number(TRUST_PROXY) : TRUST_PROXY === 'true' ? true : TRUST_PROXY)
+}
+app.disable('x-powered-by')
+app.use(securityHeaders)
 // Captions arrive as a rendered PNG (a few tens of KB as base64).
 app.use(express.json({ limit: '1mb' }))
 
@@ -99,7 +106,42 @@ declare global {
   }
 }
 
+const AUTH_MODE = resolveAuthMode()
 app.use('/api', createAuthMiddleware(deviceOwner))
+
+// When a guest links their Firebase account in-place (keeping the same uid), clear any
+// guest-expiration flags once so their packs and stickers are kept permanently.
+const permanentOwners = new Set<string>()
+app.use('/api', (req, _res, next) => {
+  if (req.userId && req.isAnonymous === false && !permanentOwners.has(req.userId)) {
+    permanentOwners.add(req.userId)
+    markOwnerPermanent(req.userId)
+    for (const f of files.values()) { if (f.owner === req.userId && f.guest) delete f.guest }
+    for (const j of jobs.values()) { if (j.owner === req.userId && j.guest) delete j.guest }
+  }
+  next()
+})
+
+const envPositive = (name: string, fallback: number): number => {
+  const n = Number(process.env[name])
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+const MAX_UPLOAD_MB = envPositive('MAX_UPLOAD_MB', 150)
+const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+const STAGED_QUOTA_BYTES = envPositive('STAGED_QUOTA_MB', 500) * 1024 * 1024
+const GUEST_STAGED_QUOTA_BYTES = envPositive('GUEST_STAGED_QUOTA_MB', 150) * 1024 * 1024
+const GUEST_MAX_PACKS = envPositive('GUEST_MAX_PACKS', 5)
+const GUEST_TTL_HOURS = process.env.GUEST_TTL_HOURS !== undefined
+  ? Math.max(0, Number(process.env.GUEST_TTL_HOURS) || 0)
+  : (AUTH_MODE === 'firebase' ? 48 : 0)
+const GUEST_TTL_MS = GUEST_TTL_HOURS * 60 * 60 * 1000
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL?.trim() || ''
+
+const uploadLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 40, message: 'Too many uploads — please wait a few minutes' })
+const importLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 15, message: 'Too many link imports — please wait a few minutes' })
+const convertLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 40, message: 'Too many sticker encodes — please wait a few minutes' })
+const buildLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 15, message: 'Too many pack builds — please wait a few minutes' })
+const packReadLimit = createRateLimiter({ windowMs: 60 * 1000, max: 120, keyOf: req => req.ip || 'unknown' })
 
 // One line per API call. There is no other way to read what the hosted box did, and
 // encodes are long enough that timing them matters.
@@ -119,12 +161,12 @@ const upload = multer({
     destination: UPLOADS,
     filename: (_req, file, cb) => cb(null, `${crypto.randomUUID()}${path.extname(file.originalname) || '.mp4'}`)
   }),
-  limits: { fileSize: 1024 * 1024 * 1024 }
+  limits: { fileSize: MAX_UPLOAD_BYTES }
 })
-// ponytail: a flat per-user cap on uncommitted uploads keeps one account from filling the
-// VM's disk. Built packs delete their sources, so normal use never meets it; make it
-// per-plan if accounts ever pay.
-const STAGED_QUOTA_BYTES = 3 * 1024 * 1024 * 1024
+const stagedQuotaFor = (req: express.Request): number =>
+  AUTH_MODE === 'firebase' && req.isAnonymous ? GUEST_STAGED_QUOTA_BYTES : STAGED_QUOTA_BYTES
+const isGuestSession = (req: express.Request): boolean =>
+  Boolean(req.isAnonymous && GUEST_TTL_MS > 0)
 
 const files = new Map<string, FileRecord>()
 
@@ -137,7 +179,7 @@ const stagedBytes = (uid: string): number =>
 const reserveUpload: express.RequestHandler = (req, res, next) => {
   const declared = Number(req.headers['content-length']) || 0
   const inFlight = uploading.get(req.userId) ?? 0
-  if (stagedBytes(req.userId) + inFlight + declared > STAGED_QUOTA_BYTES) {
+  if (stagedBytes(req.userId) + inFlight + declared > stagedQuotaFor(req)) {
     // Discard the body, then reply: answering mid-upload resets the socket and the
     // browser shows "is the server running?" instead of this. Nothing touches disk.
     req.resume()
@@ -206,9 +248,42 @@ function sweepDrafts(when: string): void {
   }
   if (stale || forgotten) console.log(`${when}: discarded ${stale} unreviewed draft encode(s), forgot ${forgotten} failed job(s)`)
 }
+function sweepExpiredGuests(when: string): void {
+  if (GUEST_TTL_MS <= 0) return
+  const cutoff = Date.now() - GUEST_TTL_MS
+  let expiredPacks = 0
+  let expiredFiles = 0
+  let expiredJobs = 0
+  for (const pack of listExpiredGuestPacks(cutoff)) {
+    const members = [...pack.jobIds]
+    fs.rmSync(path.join(PACKS, pack.code), { force: true, recursive: true })
+    deletePack(pack.code)
+    for (const jobId of members) if (countPacksWithJob(jobId) === 0) discardSticker(jobId)
+    expiredPacks++
+  }
+  for (const rec of [...files.values()]) {
+    if (!rec.guest || !rec.createdAt || rec.createdAt >= cutoff) continue
+    fs.rmSync(rec.path, { force: true })
+    fs.rmSync(path.join(DATA, `${rec.id}-film.jpg`), { force: true })
+    files.delete(rec.id)
+    dbRemoveFile(rec.id)
+    expiredFiles++
+  }
+  for (const job of [...jobs.values()]) {
+    if (!job.guest || job.status === 'running' || job.startedAt >= cutoff) continue
+    if (countPacksWithJob(job.id) === 0) {
+      discardSticker(job.id)
+      expiredJobs++
+    }
+  }
+  if (expiredPacks || expiredFiles || expiredJobs) {
+    console.log(`${when}: expired ${expiredPacks} guest pack(s), ${expiredFiles} file(s), ${expiredJobs} sticker(s)`)
+  }
+}
 sweepDrafts('boot')
-// A long-running server would otherwise only reclaim abandoned drafts on its next restart.
-setInterval(() => sweepDrafts('sweep'), 60 * 60 * 1000).unref()
+sweepExpiredGuests('boot')
+// A long-running server would otherwise only reclaim abandoned drafts/guests on its next restart.
+setInterval(() => { sweepDrafts('sweep'); sweepExpiredGuests('sweep') }, 60 * 60 * 1000).unref()
 // Scratch dirs of encodes a crash or kill interrupted; nothing reads them after a restart.
 for (const name of fs.readdirSync(os.tmpdir())) {
   if (/^sf-(webp|loop)-/.test(name)) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true })
@@ -381,7 +456,12 @@ const withCaption = (raw: unknown): { caption?: Caption } => {
 }
 
 app.get('/api/config', (_req, res) => {
-  res.json({ urlImport: urlImportEnabled() })
+  res.json({
+    urlImport: urlImportEnabled(),
+    maxUploadMb: MAX_UPLOAD_MB,
+    guestTtlHours: GUEST_TTL_HOURS,
+    ...(CONTACT_EMAIL ? { contactEmail: CONTACT_EMAIL } : {}),
+  })
 })
 
 // Merge an anonymous guest session's packs, stickers, and staged files into the
@@ -410,12 +490,12 @@ app.post('/api/account/claim', ah(async (req, res) => {
     return
   }
   const claimed = transferOwner(guest.uid, req.userId)
-  for (const f of files.values()) { if (f.owner === guest.uid) f.owner = req.userId }
-  for (const j of jobs.values()) { if (j.owner === guest.uid) j.owner = req.userId }
+  for (const f of files.values()) { if (f.owner === guest.uid) { f.owner = req.userId; delete f.guest } }
+  for (const j of jobs.values()) { if (j.owner === guest.uid) { j.owner = req.userId; delete j.guest } }
   res.json({ claimed })
 }))
 
-app.post('/api/import-url', ah(async (req, res) => {
+app.post('/api/import-url', importLimit, ah(async (req, res) => {
   if (!urlImportEnabled()) {
     res.status(403).json({ error: 'Link import is disabled on this server' })
     return
@@ -431,8 +511,10 @@ app.post('/api/import-url', ah(async (req, res) => {
   const imported: Array<Omit<FileRecord, 'path'>> = []
   let skipped = 0
   let lastError = ''
+  const guest = isGuestSession(req)
+  const quota = stagedQuotaFor(req)
   for (const item of items) {
-    const remaining = STAGED_QUOTA_BYTES - stagedBytes(req.userId)
+    const remaining = quota - stagedBytes(req.userId)
     let saved: { filePath: string; id: string; originalName: string; sizeBytes: number } | null = null
     try {
       saved = await downloadMediaItem(item, UPLOADS, remaining)
@@ -446,6 +528,8 @@ app.post('/api/import-url', ah(async (req, res) => {
         sizeBytes: saved.sizeBytes,
         meta,
         quality: assessQuality(meta, kind),
+        createdAt: Date.now(),
+        ...(guest ? { guest: true } : {}),
       }
       files.set(record.id, record)
       saveFile(record)
@@ -464,11 +548,11 @@ app.post('/api/import-url', ah(async (req, res) => {
   res.json({ files: imported, skipped })
 }))
 
-app.post('/api/upload', reserveUpload, upload.single('file'), ah(async (req, res) => {
+app.post('/api/upload', uploadLimit, reserveUpload, upload.single('file'), ah(async (req, res) => {
   try {
     if (!req.file) { res.status(400).json({ error: 'No file provided' }); return }
     const staged = stagedBytes(req.userId)
-    if (staged + req.file.size > STAGED_QUOTA_BYTES) {
+    if (staged + req.file.size > stagedQuotaFor(req)) {
       fs.rmSync(req.file.path, { force: true })
       res.status(413).json({ error: 'Too many uploads waiting — build a pack or discard some first' })
       return
@@ -483,7 +567,9 @@ app.post('/api/upload', reserveUpload, upload.single('file'), ah(async (req, res
       path: req.file.path,
       sizeBytes: req.file.size,
       meta,
-      quality: assessQuality(meta, kind)
+      quality: assessQuality(meta, kind),
+      createdAt: Date.now(),
+      ...(isGuestSession(req) ? { guest: true } : {}),
     }
     files.set(id, record)
     saveFile(record)
@@ -657,6 +743,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
     settings,
     startedAt: Date.now(),
     ...(draft ? { draft: true } : {}),
+    ...(rec.guest ? { guest: true } : {}),
   }
   jobs.set(jobId, job)
   if (signal) jobAbort.set(jobId, controller ?? new AbortController())
@@ -792,7 +879,7 @@ function startJob(rec: FileRecord, settings: ConvertSettings, signal: AbortSigna
   return job
 }
 
-app.post('/api/convert', (req, res) => {
+app.post('/api/convert', convertLimit, (req, res) => {
   const rec = ownedFile(req, String(req.body.fileId || ''))
   if (!rec) { res.status(404).json({ error: 'File not found' }); return }
   const settings = parseSettings(req.body, rec)
@@ -1119,8 +1206,12 @@ app.get('/api/stickers', (req, res) => {
 })
 
 app.post('/api/packs', (req, res) => {
+  if (AUTH_MODE === 'firebase' && req.isAnonymous && listPacks(req.userId).length >= GUEST_MAX_PACKS) {
+    res.status(403).json({ error: `Guest accounts can keep up to ${GUEST_MAX_PACKS} packs — sign in to create more` })
+    return
+  }
   const name = String(req.body.name || 'Untitled Pack').slice(0, 60).trim() || 'Untitled Pack'
-  res.json(packSummary(createPack(req.userId, name)))
+  res.json(packSummary(createPack(req.userId, name, isGuestSession(req))))
 })
 
 // Name, publisher and tray are each optional; whatever is sent is validated and saved.
@@ -1243,7 +1334,7 @@ app.put('/api/packs/:code/stickers', (req, res) => {
 // corrupt each other. The UI's `building` flag only guards a single tab.
 const buildsInFlight = new Map<string, Promise<Record<string, unknown>>>()
 
-app.post('/api/packs/:code/build', ah(async (req, res) => {
+app.post('/api/packs/:code/build', buildLimit, ah(async (req, res) => {
   const pack = ownedPack(req, req.params.code)
   if (!pack) { res.status(404).json({ error: 'Pack not found' }); return }
 
@@ -1316,7 +1407,7 @@ app.get('/api/packs/:code/download', (req, res) => {
 })
 
 // ── public pack read (the phone; code is the capability, no auth) ─────────────
-app.get('/api/pack/:code', (req, res) => {
+app.get('/api/pack/:code', packReadLimit, (req, res) => {
   if (!CODE_RE.test(req.params.code)) { res.status(400).json({ error: 'Invalid pack code' }); return }
   const manifestFile = path.join(PACKS, req.params.code, 'manifest.json')
   if (!fs.existsSync(manifestFile)) { res.status(404).json({ error: 'No pack built for this code' }); return }
@@ -1337,7 +1428,7 @@ app.use((err: unknown, req: express.Request, res: express.Response, _next: expre
   const message = err instanceof Error ? err.message : 'Internal error'
   console.error(`${req.method} ${req.originalUrl.split('?')[0]} failed:`, message)
   if (res.headersSent) { res.end(); return }
-  if ((err as { code?: string }).code === 'LIMIT_FILE_SIZE') { res.status(413).json({ error: 'File is over 1GB' }); return }
+  if ((err as { code?: string }).code === 'LIMIT_FILE_SIZE') { res.status(413).json({ error: `File is over ${MAX_UPLOAD_MB} MB` }); return }
   res.status(500).json({ error: message })
 })
 

@@ -33,7 +33,14 @@ export function uploadFile(file: File, onProgress?: (p: number) => void): Promis
   })
 }
 
-export async function getServerConfig(): Promise<{ urlImport: boolean }> {
+export interface ServerConfig {
+  urlImport: boolean
+  maxUploadMb?: number
+  guestTtlHours?: number
+  contactEmail?: string
+}
+
+export async function getServerConfig(): Promise<ServerConfig> {
   return packJson('/api/config', 'GET')
 }
 

@@ -79,7 +79,7 @@ function cookieUid(req: Request, res: Response): string {
   let uid = cookies['sf_uid']
   if (!uid || !/^[0-9a-f-]{36}$/.test(uid)) {
     uid = crypto.randomUUID()
-    res.cookie('sf_uid', uid, { httpOnly: true, sameSite: 'lax', maxAge: 5 * 365 * 24 * 3600 * 1000 })
+    res.cookie('sf_uid', uid, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 5 * 365 * 24 * 3600 * 1000 })
   }
   return uid
 }

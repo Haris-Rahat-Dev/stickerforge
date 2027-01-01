@@ -96,6 +96,8 @@ export interface FileRecord {
   meta: VideoMeta
   quality: QualityAssessment
   suggestedCrop?: CropRect | null
+  createdAt?: number
+  guest?: boolean
 }
 
 export interface Pack {
@@ -111,6 +113,8 @@ export interface Pack {
   trayJobId: string | null
   /** packSignature() at the last successful build; null = never built since tracking began. */
   builtSig: string | null
+  createdAt?: number
+  guest?: boolean
 }
 
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled'
@@ -167,4 +171,6 @@ export interface Job {
   draft?: boolean
   /** On a byte-budget failure: the kept seconds the encoder measured would fit. */
   fitSeconds?: number
+  /** Created by an anonymous guest session; cleared when linked/claimed by a permanent account. */
+  guest?: boolean
 }

@@ -1,0 +1,26 @@
+# Example systemd unit for StickerForge on a Linux VPS.
+# Copy to /etc/systemd/system/stickerforge.service, adjust User/WorkingDirectory, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now stickerforge
+
+[Unit]
+Description=StickerForge WhatsApp Sticker Maker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/stickerforge
+EnvironmentFile=-/home/ubuntu/stickerforge/.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3210
+ExecStart=/usr/bin/node /home/ubuntu/stickerforge/server/dist/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

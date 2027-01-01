@@ -1,0 +1,17 @@
+# Example Caddy reverse proxy for public HTTPS hosting.
+# Replace stickerforge.example.com with your domain and place in /etc/caddy/Caddyfile.
+# Caddy automatically provisions and renews Let's Encrypt TLS certificates.
+# Make sure TRUST_PROXY=1 is set in ~/stickerforge/.env so Express reads the real client IP.
+
+stickerforge.example.com {
+    encode zstd gzip
+
+    request_body {
+        max_size 160MB
+    }
+
+    reverse_proxy 127.0.0.1:3210 {
+        # Flush SSE job progress streams immediately instead of buffering.
+        flush_interval -1
+    }
+}

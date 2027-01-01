@@ -73,6 +73,7 @@ server/src/
   jobfeed.ts         in-process job event bus (SSE fan-out)
   sticker.ts         derived editability, StickerView, emoji normalization
   auth.ts            firebase-admin ID token verify + public-path allowlist + phone upload token
+  ratelimit.ts       in-memory sliding-window rate limits + HTTPS/proxy security headers
   zip.ts             store-only zip for the pack download
   types.ts           shared models
 android/             Java + AndroidX/Material — StickerContentProvider (dependency-free) + importer screen

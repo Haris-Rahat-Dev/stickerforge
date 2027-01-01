@@ -71,6 +71,8 @@ export function initDb(dataDir: string): void {
     "publisher TEXT NOT NULL DEFAULT 'StickerForge'",
     'tray_job TEXT',
     'built_sig TEXT',
+    'is_guest INTEGER NOT NULL DEFAULT 0',
+    'created_at INTEGER NOT NULL DEFAULT 0',
   ]) {
     try { db.exec(`ALTER TABLE packs ADD COLUMN ${col}`) } catch { /* column already exists */ }
   }
@@ -166,17 +168,35 @@ function readStickers(code: string): string[] {
 type PackRow = {
   code: string; owner: string; name: string; identifier: string; version: number
   publisher: string; tray_job: string | null; built_sig: string | null
+  is_guest?: number; created_at?: number
 }
-function rowToPack({ tray_job, built_sig, ...row }: PackRow): Pack {
-  return { ...row, trayJobId: tray_job, builtSig: built_sig, jobIds: readStickers(row.code) }
+function rowToPack({ tray_job, built_sig, is_guest, created_at, ...row }: PackRow): Pack {
+  return {
+    ...row,
+    trayJobId: tray_job,
+    builtSig: built_sig,
+    jobIds: readStickers(row.code),
+    ...(created_at ? { createdAt: created_at } : {}),
+    ...(is_guest ? { guest: true } : {}),
+  }
 }
 
-export function createPack(owner: string, name: string): Pack {
+export function createPack(owner: string, name: string, guest = false, createdAt = Date.now()): Pack {
   const code = crypto.randomBytes(6).toString('hex')          // 12-char unguessable capability
   const identifier = `stickerforge-${code}`
-  db!.prepare('INSERT INTO packs (code, owner, name, identifier, version) VALUES (?, ?, ?, ?, 0)')
-    .run(code, owner, name, identifier)
-  return { code, owner, name, identifier, version: 0, jobIds: [], publisher: 'StickerForge', trayJobId: null, builtSig: null }
+  db!.prepare('INSERT INTO packs (code, owner, name, identifier, version, is_guest, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)')
+    .run(code, owner, name, identifier, guest ? 1 : 0, createdAt)
+  return {
+    code, owner, name, identifier, version: 0, jobIds: [],
+    publisher: 'StickerForge', trayJobId: null, builtSig: null,
+    createdAt,
+    ...(guest ? { guest: true } : {}),
+  }
+}
+
+export function listExpiredGuestPacks(cutoffMs: number): Pack[] {
+  return (db!.prepare('SELECT * FROM packs WHERE is_guest = 1 AND created_at > 0 AND created_at < ?').all(cutoffMs) as PackRow[])
+    .map(rowToPack)
 }
 
 export function getPack(code: string): Pack | null {
@@ -270,6 +290,23 @@ export function deviceOwner(token: string): string | null {
   return row?.owner ?? null
 }
 
+/** Clear guest expiration flags when an anonymous uid links to a permanent account in-place. */
+export function markOwnerPermanent(uid: string): void {
+  if (!uid) return
+  tx(() => {
+    db!.prepare('UPDATE packs SET is_guest = 0 WHERE owner = ? AND is_guest = 1').run(uid)
+    for (const table of ['files', 'jobs'] as const) {
+      for (const row of db!.prepare(`SELECT id, json FROM ${table}`).all() as Array<{ id: string; json: string }>) {
+        const rec = JSON.parse(row.json) as Record<string, unknown>
+        if (rec.owner === uid && rec.guest) {
+          delete rec.guest
+          db!.prepare(`UPDATE ${table} SET json = ? WHERE id = ?`).run(JSON.stringify(rec), row.id)
+        }
+      }
+    }
+  })
+}
+
 /**
  * Move every pack, sticker job, staged file, and (if the destination has none) phone link
  * from an anonymous guest uid to a signed-in uid, atomically.
@@ -280,12 +317,13 @@ export function transferOwner(fromUid: string, toUid: string): { packs: number; 
   let jobsMoved = 0
   let filesMoved = 0
   tx(() => {
-    const pRes = db!.prepare('UPDATE packs SET owner = ? WHERE owner = ?').run(toUid, fromUid)
+    const pRes = db!.prepare('UPDATE packs SET owner = ?, is_guest = 0 WHERE owner = ?').run(toUid, fromUid)
     packs = Number(pRes.changes ?? 0)
     for (const row of db!.prepare('SELECT id, json FROM files').all() as Array<{ id: string; json: string }>) {
       const rec = JSON.parse(row.json) as Record<string, unknown>
       if (rec.owner === fromUid) {
         rec.owner = toUid
+        delete rec.guest
         db!.prepare('UPDATE files SET json = ? WHERE id = ?').run(JSON.stringify(rec), row.id)
         filesMoved++
       }
@@ -294,6 +332,7 @@ export function transferOwner(fromUid: string, toUid: string): { packs: number; 
       const rec = JSON.parse(row.json) as Record<string, unknown>
       if (rec.owner === fromUid) {
         rec.owner = toUid
+        delete rec.guest
         db!.prepare('UPDATE jobs SET json = ? WHERE id = ?').run(JSON.stringify(rec), row.id)
         jobsMoved++
       }

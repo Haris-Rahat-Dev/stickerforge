@@ -88,7 +88,7 @@ before(async () => {
   // the ones the encoder tests are using right now.
   const tmp = path.join(dir, 'tmp')
   fs.mkdirSync(tmp)
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: path.join(dir, 'data'), FIREBASE_E2E_BYPASS: '1' }
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: path.join(dir, 'data'), FIREBASE_E2E_BYPASS: '1', GEMINI_API_KEY: '' }
   // Set by the test runner; a child that inherits it reports into this run.
   delete env.NODE_TEST_CONTEXT
   server = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { env })
