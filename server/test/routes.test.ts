@@ -315,3 +315,26 @@ test('suggest-emojis auto-populates from filename fallback and is private to own
   assert.deepEqual(sug.emojis, ['😡', '🐱'])
   assert.equal(sug.source, 'text')
 })
+
+test('a built pack downloads as a valid .wastickers archive with title, author, tray, and numbered WebPs', async () => {
+  const fileId = await uploadAs('ora')
+  const ids = [
+    await encode('ora', fileId),
+    await encode('ora', fileId, { border: true }),
+    await encode('ora', fileId, { fit: 'cover' }),
+  ]
+  const code = await newPack('ora', ids)
+  await json('ora', 'PATCH', `/api/packs/${code}`, { name: 'Web Pack', publisher: 'Haris' })
+  const built = await build('ora', code)
+  assert.equal(built.done, true)
+
+  const res = await call('ora', 'GET', `/api/packs/${code}/download?format=wastickers`)
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-disposition') || '', /\.wastickers"/)
+  const outZip = path.join(dir, 'out.wastickers')
+  fs.writeFileSync(outZip, Buffer.from(await res.arrayBuffer()))
+  const listing = execFileSync('unzip', ['-Z1', outZip], { encoding: 'utf8' }).trim().split('\n')
+  assert.deepEqual(listing, ['title.txt', 'author.txt', 'tray.png', '01.webp', '02.webp', '03.webp'])
+  assert.equal(execFileSync('unzip', ['-p', outZip, 'title.txt'], { encoding: 'utf8' }), 'Web Pack')
+  assert.equal(execFileSync('unzip', ['-p', outZip, 'author.txt'], { encoding: 'utf8' }), 'Haris')
+})

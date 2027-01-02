@@ -115,7 +115,10 @@ export default function PackCanvas(props: {
           <button className="btn btn-ghost btn-sm" type="button" style={{ marginLeft: 8 }} onClick={() => props.onShowInstall?.()}>Install on phone</button>
         )}
         {pack.built && (
-          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code)} download title="The built pack as a .zip — for an iPhone (via Sticker.ly) or to keep a copy"><Icon name="download" /> Download .zip</a>
+          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code, 'wastickers')} download title="Open in Sticker Maker on iPhone or Android to add straight to WhatsApp"><Icon name="download" /> .wastickers</a>
+        )}
+        {pack.built && (
+          <a className="btn btn-ghost btn-sm" href={packDownloadUrl(pack.code, 'zip')} download title="The built pack as raw WebP files + manifest"><Icon name="download" /> .zip</a>
         )}
         <button className="btn btn-primary" disabled={!!reason || building} onClick={props.onBuild}>
           {building ? 'Building…' : <><Icon name={pack.stale || pack.built ? 'refresh' : 'bolt'} /> {pack.stale ? 'Rebuild to update phone' : pack.built ? 'Rebuild pack' : 'Build pack'}</>}

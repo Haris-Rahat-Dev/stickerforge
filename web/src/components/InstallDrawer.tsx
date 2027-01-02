@@ -50,11 +50,12 @@ export default function InstallDrawer({
                 </span>
               )}
             </div>
-          )}        </div>
+          )}
+        </div>
         <PackVerdict stickers={stickers} />
         <div className="install-cols">
           <div className="qr-col">
-            {qr ? <img className="qr" src={qr} alt="Scan to open on phone" /> : <div className="qr placeholder" />}
+            {qr ? <img className="qr" src={qr} alt="Scan to open in Android app" /> : <div className="qr placeholder" />}
             <div className="qr-code-text">Pack code <code>{manifest.code}</code></div>
           </div>
           <div className="handoff-col">
@@ -66,16 +67,21 @@ export default function InstallDrawer({
                 </div>
               ))}
             </div>
+
+            <div className="install-downloads">
+              <a className="btn btn-primary" href={packDownloadUrl(manifest.code, 'wastickers')} download>
+                <Icon name="download" /> Download .wastickers (iPhone &amp; Android)
+              </a>
+              <a className="btn btn-ghost btn-sm" href={packDownloadUrl(manifest.code, 'zip')} download>
+                <Icon name="download" /> .zip
+              </a>
+            </div>
+
             <ol className="handoff">
-              <li><b>Scan the code</b> with your phone’s camera. It opens the pack in the StickerForge app.</li>
-              <li>Tap <b>Load pack</b>.</li>
-              <li>Tap <b>Add to WhatsApp</b>.</li>
+              <li><b>On iPhone or Android (no custom app needed):</b> download the <b>.wastickers</b> file, tap it to open in <b>Sticker Maker</b>, and tap <b>Add to WhatsApp</b>.</li>
+              <li><b>Using the StickerForge Android app:</b> scan the QR (or enter the pack code), tap <b>Load pack</b>, then <b>Add to WhatsApp</b>.</li>
             </ol>
-            <p className="handoff-note">No camera handy? Type the pack code into the app instead.</p>
-            <p className="handoff-note">Nothing loads? Your phone needs Tailscale switched on, signed in to the same account as this server.</p>
-            <p className="handoff-note">
-              On an iPhone, or want a copy? <a href={packDownloadUrl(manifest.code)} download><Icon name="download" /> Download the pack (.zip)</a>
-            </p>
+            <p className="handoff-note">Using a private host? Make sure your phone can reach this server before scanning the QR.</p>
           </div>
         </div>
       </aside>

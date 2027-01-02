@@ -1099,6 +1099,7 @@ select {
   display: flex; align-items: center; justify-content: center; gap: 10px;
   font-size: 12.5px; color: var(--muted);
 }
+.install-downloads { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
 .footer-link {
   background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12.5px; font-weight: 600;
 }

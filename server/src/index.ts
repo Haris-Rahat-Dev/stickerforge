@@ -1391,15 +1391,36 @@ app.post('/api/packs/:code/build', buildLimit, ah(async (req, res) => {
   res.end()
 }))
 
-// The built pack as one archive, for iOS (Sticker.ly) and for keeping. Owner only:
-// the public routes serve single files to the phone and nothing else.
+// The built pack as one archive — `.zip` (manifest + WebPs) or `.wastickers` (for
+// Sticker Maker on iOS & Android: title.txt, author.txt, tray.png, 01.webp..N.webp).
+// Owner only: the public routes serve single files to the phone and nothing else.
 app.get('/api/packs/:code/download', (req, res) => {
   const pack = ownedPack(req, req.params.code)
   if (!pack) { res.status(404).json({ error: 'Pack not found' }); return }
   const dir = path.join(PACKS, pack.code)
   const manifestFile = path.join(dir, 'manifest.json')
   if (!fs.existsSync(manifestFile)) { res.status(404).json({ error: 'Build the pack first' }); return }
-  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as { tray_image_file: string; stickers: Array<{ image_file: string }> }
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
+    name?: string
+    publisher?: string
+    tray_image_file: string
+    stickers: Array<{ image_file: string }>
+  }
+  if (req.query.format === 'wastickers') {
+    const entries: Array<{ name: string; data: Buffer }> = [
+      { name: 'title.txt', data: Buffer.from(manifest.name || pack.name, 'utf8') },
+      { name: 'author.txt', data: Buffer.from(manifest.publisher || pack.publisher || 'StickerForge', 'utf8') },
+      { name: 'tray.png', data: fs.readFileSync(path.join(dir, manifest.tray_image_file)) },
+      ...manifest.stickers.map((s, i) => ({
+        name: `${String(i + 1).padStart(2, '0')}.webp`,
+        data: fs.readFileSync(path.join(dir, s.image_file)),
+      })),
+    ]
+    const archive = zipStore(entries)
+    res.attachment(downloadName(pack.name, '.wastickers'))
+    res.type('application/octet-stream').send(archive)
+    return
+  }
   const names = ['manifest.json', manifest.tray_image_file, ...manifest.stickers.map(s => s.image_file)]
   const zip = zipStore(names.map(name => ({ name, data: fs.readFileSync(path.join(dir, name)) })))
   res.attachment(downloadName(pack.name, '.zip'))

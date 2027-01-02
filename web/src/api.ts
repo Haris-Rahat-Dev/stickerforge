@@ -227,7 +227,11 @@ export const stickerDownloadUrl = (jobId: string): string => {
   const q = tokenQuery()
   return `${BASE}/api/output/webp/${jobId}${q ? `${q}&` : '?'}download=1`
 }
-export const packDownloadUrl = (code: string): string => `${BASE}/api/packs/${code}/download${tokenQuery()}`
+export const packDownloadUrl = (code: string, format: 'zip' | 'wastickers' = 'zip'): string => {
+  const q = tokenQuery()
+  if (format === 'wastickers') return `${BASE}/api/packs/${code}/download${q ? `${q}&` : '?'}format=wastickers`
+  return `${BASE}/api/packs/${code}/download${q}`
+}
 export const setPackStickers = (code: string, jobIds: string[]): Promise<PackSummary> => packJson(`/api/packs/${code}/stickers`, 'PUT', { jobIds })
 export const buildPack = (
   code: string,
