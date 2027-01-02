@@ -1,0 +1,17 @@
+{
+  "auth": {
+    "providers": {
+      "anonymous": true,
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "StickerForge",
+        "supportEmail": "harisbinrahat@gmail.com",
+        "authorizedRedirectUris": [
+          "https://stickerforge-web.firebaseapp.com/__/auth/handler",
+          "http://localhost:5173",
+          "http://localhost:3210"
+        ]
+      }
+    }
+  }
+}
